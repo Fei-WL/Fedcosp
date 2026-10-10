@@ -1,0 +1,1240 @@
+{
+  "manifest_version": 1,
+  "generated_utc": "2026-10-10T15:30:59Z",
+  "phase": "第一步：迁移已有代码",
+  "plan_reference": {
+    "file": "IMPLEMENTATION_PLAN.md",
+    "section": "3 第一步：迁移已有代码"
+  },
+  "source": {
+    "repo_root": "E:/Code/time-series-lib",
+    "commit": "001f421bb716e0f48112fba2505f9359b468703b",
+    "commit_subject": "test",
+    "commit_date": "2026-09-13T17:34:49+08:00",
+    "worktree_state_at_migration": "dirty",
+    "worktree_changes_not_migrated": [
+      "M analyze/build_efficiency_excel.py",
+      "M analyze/profile_efficiency.py",
+      "M scripts/classification/SEU/multiseed/Graphformer.sh",
+      "M scripts/classification/efficiency/run.sh",
+      "?? analyze/to_vertical_blocks.py"
+    ],
+    "comment": "以上改动全部位于未迁移路径；迁移内容取自提交对象而非工作区。",
+    "extraction_method": "对每个文件执行 `git cat-file blob <sha>` 写出原始字节",
+    "rejected_method": "`git archive` + tar：来源仓库 core.autocrlf=true，会把 LF 改写成 CRLF（首轮 94 个文件中 90 个校验不一致，已弃用）"
+  },
+  "target": {
+    "root": "E:/Code/FedCoSP"
+  },
+  "selection": {
+    "included": [
+      "run.py",
+      "requirements.txt",
+      "models/",
+      "layers/",
+      "utils/",
+      "data_provider/",
+      "exp/__init__.py",
+      "exp/exp_basic.py",
+      "exp/exp_classification.py"
+    ],
+    "excluded_directories": [
+      "checkpoints/",
+      "results/",
+      "log/",
+      "analyze/",
+      "tutorial/",
+      "scripts/",
+      "pic/",
+      ".idea/",
+      ".vscode/"
+    ],
+    "excluded_root_files": [
+      "get_results.py",
+      "run.sh",
+      "test.sh",
+      "push.sh",
+      "nohup.out",
+      "run.log",
+      "res.log",
+      ".Crossformer.log.swp",
+      ".DS_Store",
+      "dynamic_k_ablation.pdf",
+      "LICENSE",
+      "README.md"
+    ],
+    "excluded_exp_files": [
+      {
+        "path": "exp/exp_long_term_forecasting.py",
+        "reason": "非分类任务实验流程，不在方案迁移清单内"
+      },
+      {
+        "path": "exp/exp_imputation.py",
+        "reason": "非分类任务实验流程，不在方案迁移清单内"
+      },
+      {
+        "path": "exp/exp_short_term_forecasting.py",
+        "reason": "非分类任务实验流程，不在方案迁移清单内"
+      },
+      {
+        "path": "exp/exp_anomaly_detection.py",
+        "reason": "非分类任务实验流程，不在方案迁移清单内"
+      },
+      {
+        "path": "exp/exp_classification_cl.py",
+        "reason": "方案只列出 exp_basic.py 与 exp_classification.py，按确认结论严格不迁"
+      },
+      {
+        "path": "exp/exp_classification_v2.py",
+        "reason": "方案只列出 exp_basic.py 与 exp_classification.py，按确认结论严格不迁"
+      }
+    ],
+    "added_beyond_plan_list": [
+      {
+        "path": "exp/__init__.py",
+        "reason": "0 字节包标记文件；exp/ 作为包迁移时随目录带入，不引入任何行为或依赖。"
+      }
+    ]
+  },
+  "counts": {
+    "files": 94,
+    "by_group": {
+      "data_provider": 5,
+      "exp": 3,
+      "layers": 26,
+      "models": 46,
+      "dependency-baseline": 1,
+      "entry": 1,
+      "utils": 12
+    }
+  },
+  "files": [
+    {
+      "source_path": "data_provider/__init__.py",
+      "target_path": "data_provider/__init__.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 1,
+      "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "git_blob_sha1": "8b137891791fe96927ad78e64b0aad7bded08bdc",
+      "group": "data_provider",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "data_provider/data_factory.py",
+      "target_path": "data_provider/data_factory.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 3328,
+      "sha256": "0d8680ca26c35a94af7d5bef74c1771a61b431fd70bba18d24b6c025fdcf4a49",
+      "git_blob_sha1": "a957b9385576f003553b995af9784a1e3e31421a",
+      "group": "data_provider",
+      "byte_identical_to_commit": true,
+      "role": "单机 data_provider() 工厂"
+    },
+    {
+      "source_path": "data_provider/data_loader.py",
+      "target_path": "data_provider/data_loader.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 31948,
+      "sha256": "fd2ec01b63d257badb5b1a1d77ac53772ba12392773db30c055dc42d38e772be",
+      "git_blob_sha1": "d97af6791bd93f0ef0b94cb0fbc459d70e9ef04e",
+      "group": "data_provider",
+      "byte_identical_to_commit": true,
+      "role": "单机 .npy 数据集与 padding 约定"
+    },
+    {
+      "source_path": "data_provider/m4.py",
+      "target_path": "data_provider/m4.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 4442,
+      "sha256": "e6073e4362a9de1f370dcf41fec2575a87092e2ba2b5cb0a36084babaf2d2477",
+      "git_blob_sha1": "3ab32c6c58386c6de761f834fb9527b6ae9f5147",
+      "group": "data_provider",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "data_provider/uea.py",
+      "target_path": "data_provider/uea.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 5046,
+      "sha256": "2f5a9018f99ee341eb43c1d193c2c9f06a418f3485fd7b83a638d625629a1360",
+      "git_blob_sha1": "b500e7bc84df7b47780cd934f4f94f82099fae1a",
+      "group": "data_provider",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "exp/__init__.py",
+      "target_path": "exp/__init__.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "git_blob_sha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "group": "exp",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "exp/exp_basic.py",
+      "target_path": "exp/exp_basic.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 3258,
+      "sha256": "94e2345bace080ad4dcc68340d8028ccc065fd48327994e3169127dc410a7479",
+      "git_blob_sha1": "053827f562e6a4ac2fb135a6acee18bdc6467211",
+      "group": "exp",
+      "byte_identical_to_commit": true,
+      "role": "模型注册表 _build_model 分派与设备选择"
+    },
+    {
+      "source_path": "exp/exp_classification.py",
+      "target_path": "exp/exp_classification.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 10998,
+      "sha256": "4e12407519d7795dccda1fa73cb81e8a9c64f0ef174433a70f794949e3504ad8",
+      "git_blob_sha1": "67323b09fd7d48a81a440d5e34b81a48d47db235",
+      "group": "exp",
+      "byte_identical_to_commit": true,
+      "role": "单机分类参考训练/评估流程（第三步 model_io 的调用协议来源）"
+    },
+    {
+      "source_path": "layers/AutoCorrelation.py",
+      "target_path": "layers/AutoCorrelation.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 6440,
+      "sha256": "35fc23e552419a53ebf12de5eb39a276aeb379f3f49ad5cf85ad0527a8c18feb",
+      "git_blob_sha1": "5faec7c733c6bcb1bd36e332764f7f49fcab598e",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/Autoformer_EncDec.py",
+      "target_path": "layers/Autoformer_EncDec.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 6831,
+      "sha256": "48745b4bb647355e9845792a855df9c59fd7df7fcc664c765351fec390c4073e",
+      "git_blob_sha1": "6fce4bcd6b3d3eb00e9bcf5931ed2ee301554f4a",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/Conv_Blocks.py",
+      "target_path": "layers/Conv_Blocks.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 2367,
+      "sha256": "8ea9433d885d00f0d3c9beed0289f2c2fdb8715c63393f676ba5c304ecd5948f",
+      "git_blob_sha1": "96ce3fc05ac897f678542f72ec74f2007e5f8cd6",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/Crossformer_EncDec.py",
+      "target_path": "layers/Crossformer_EncDec.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 4333,
+      "sha256": "ee2cc5c8d3a44f4de67ce986e6b442488826a20fa4d8f87991941a75587936a1",
+      "git_blob_sha1": "42fc3225ea12c34c2aca7f347d69fd36f677e308",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/DAGCN.py",
+      "target_path": "layers/DAGCN.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 6200,
+      "sha256": "7197e52e3cc98479269ec22988e1bf1d277f587d8bd594fdb0d576443ec59caf",
+      "git_blob_sha1": "65635fb280a320a6a021e59cf98ad726f6d04353",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/ETSformer_EncDec.py",
+      "target_path": "layers/ETSformer_EncDec.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 11395,
+      "sha256": "d3e01aaaa1431aa8cb0188efa78c38f49489ca10941b4d27a03702fdd69b9df3",
+      "git_blob_sha1": "8cf41742315413111f667ceed4a87bc7bb128197",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/Embed.py",
+      "target_path": "layers/Embed.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 18440,
+      "sha256": "1df74273a81561b1915af28a696f03a88118906f65f89a8f8782f84d5d23f858",
+      "git_blob_sha1": "980759b8b67852451bce24002c668fed5761bb5b",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/FourierCorrelation.py",
+      "target_path": "layers/FourierCorrelation.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 7346,
+      "sha256": "ef3c6b6783644ec0d573be2836e70cb6077b47f349c8f3a30aea01f231df64d4",
+      "git_blob_sha1": "471b3950dc7bd1cb8036c6e1d48938ad70cb0095",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/GraphAttention.py",
+      "target_path": "layers/GraphAttention.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 9751,
+      "sha256": "3894430269f16380ee022812314921bf4378f7985175fcf9f9f69dd603e10da7",
+      "git_blob_sha1": "7f572784ba7abdd6cf6b07305c4d17187e1e195a",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/GraphAttentionCE.py",
+      "target_path": "layers/GraphAttentionCE.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 12129,
+      "sha256": "f79a8d064144eae506d525ab59880d8a5e70c23e65baea8a9ce74996ee34c13b",
+      "git_blob_sha1": "7385d016583e7eb9377491aa3c25c373e73ad17e",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/GraphAttentionConv.py",
+      "target_path": "layers/GraphAttentionConv.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 11327,
+      "sha256": "dbe945827286e7a7cfebc47e36422027faf1917e0a1daeed500844223170b1bb",
+      "git_blob_sha1": "39217962ba1c1673ca0dc9a965fa2abc27ba6df1",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/GraphAttentionTFCE.py",
+      "target_path": "layers/GraphAttentionTFCE.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 13293,
+      "sha256": "43c838112617deb197487dca64b81131841b7e61fe363ff9d545a0e023c123fc",
+      "git_blob_sha1": "c06ef248646673463f1bfcc50708cdbed7c7b975",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/GraphAttentionTFCE_v2.py",
+      "target_path": "layers/GraphAttentionTFCE_v2.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 3509,
+      "sha256": "e109ea215e40041fb893673adaa631aed01111088d83714390c3a5891eaa59a3",
+      "git_blob_sha1": "55f3d2622ff4e75728e1db17b12408fed034b174",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/GraphAttentionV2.py",
+      "target_path": "layers/GraphAttentionV2.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 12210,
+      "sha256": "c1ecf9fecbfe919e10344505f971bdce26a9d049735d09408c96c59457c20e71",
+      "git_blob_sha1": "1aa50087d0c837de09ff752b160c8d2638de64a3",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/GraphAttentionV3.py",
+      "target_path": "layers/GraphAttentionV3.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 11894,
+      "sha256": "8a53e0e687e771dc87d29f6bb0bad11a149257f7d068865086ee2097f0a35965",
+      "git_blob_sha1": "f6de934b53693422bd6dce25c3ea8bf997b48642",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/GraphAttentionV3_CLV1.py",
+      "target_path": "layers/GraphAttentionV3_CLV1.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 11770,
+      "sha256": "2646896d2d700f53e11cf509b823eb3b13d66c908c1fbb72f5b9983c509d05ba",
+      "git_blob_sha1": "7f303f3cce9d0d0c763dd5a3f4a27f93144dc95e",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/GraphAttentionV4.py",
+      "target_path": "layers/GraphAttentionV4.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 11829,
+      "sha256": "e9e9d4afe34e4f32004fda5d98d5df1faf6da12943e62f6584fc2b9bd847ba7f",
+      "git_blob_sha1": "93c75397498caec74eaefb11a9a3cad608fe9341",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/GraphAttentionV5.py",
+      "target_path": "layers/GraphAttentionV5.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 11867,
+      "sha256": "0373f2bc2d213e2d28fbd1b1e714108812ead2d178da5d7f0d944ebc18bec558",
+      "git_blob_sha1": "862584882ad4dc84bb9a3be3be0a7e59bdcd8bc7",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/MultiWaveletCorrelation.py",
+      "target_path": "layers/MultiWaveletCorrelation.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 23039,
+      "sha256": "cf0b8faf45a1b7fab4a3c1c521623c0762e2f9d7375b20ba9a9acd2142747342",
+      "git_blob_sha1": "b6feb59fd3417243dade96f861a58e2245038f7c",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/PeriodHeadAttention.py",
+      "target_path": "layers/PeriodHeadAttention.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 5431,
+      "sha256": "fea0a063d6e14194916dafcdd3936f7220c33e028a9e8c74fc5762779041643e",
+      "git_blob_sha1": "65dc909a670cd970fd39e116cd812b1bcad0c738",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/Pyraformer_EncDec.py",
+      "target_path": "layers/Pyraformer_EncDec.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 7433,
+      "sha256": "ab92396677a9ad2e49c7bf171e15c96108d388b8898d29ee520d18dfe0bd5306",
+      "git_blob_sha1": "1af1bf2cd05d8824882d1e074c091684109f7e9e",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/SelfAttention_Family.py",
+      "target_path": "layers/SelfAttention_Family.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 12389,
+      "sha256": "9689bfaaa8914bca9eb8c48963d515114a57d097e76474d6b41b16a616f2bb34",
+      "git_blob_sha1": "1b06c3ce026a521a7f00854e90b363e54e61e859",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/SimpleGraphAttention.py",
+      "target_path": "layers/SimpleGraphAttention.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 17128,
+      "sha256": "f2e8364d820bff2a8eaca93bf037047c691c1d5e6180b57e19a0a721f85abfa4",
+      "git_blob_sha1": "394f45a2b88c01289341fcc3acec3935e410f3b8",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/StandardNorm.py",
+      "target_path": "layers/StandardNorm.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 2184,
+      "sha256": "3f690dc5fc0e395d4f1ffe6396717548d18bd04f4518258308bbe5f392703f5f",
+      "git_blob_sha1": "990d0fdc17751b724354e70b89fd6d3ff0f4dd29",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/Transformer_EncDec.py",
+      "target_path": "layers/Transformer_EncDec.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 5279,
+      "sha256": "68a65db66e61ccf8b7afc698b7fce91afa62a45f3564f0dd6bcc927f0b1312e4",
+      "git_blob_sha1": "1cfe09552287bd71a71c97fb279a2257d721e8b1",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "layers/__init__.py",
+      "target_path": "layers/__init__.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "git_blob_sha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "group": "layers",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/Autoformer.py",
+      "target_path": "models/Autoformer.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 6798,
+      "sha256": "5002eade4679390bcd24245ff62795cb447a7d28d4378bd47baa5e34b40baa34",
+      "git_blob_sha1": "f21d91e7eecc3edf86b168e865b8e6fe93bd888f",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/CLFormer.py",
+      "target_path": "models/CLFormer.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 5119,
+      "sha256": "647d92d2afd5f0c4f3c86a4d20d1610c904c8213f68798dee2a944e45c411bb4",
+      "git_blob_sha1": "2b01cb527dcd99c8196c2c6a7d378b6a6dfd37fb",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/CNNLSTM.py",
+      "target_path": "models/CNNLSTM.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 2830,
+      "sha256": "af9a4dbac3ec0ac24ec1b649d524d6f916462016334abe13fa73fb93227722f1",
+      "git_blob_sha1": "3f7c4c7610322dd086ab6502f9cce29d327fb788",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/Convformer_NSE.py",
+      "target_path": "models/Convformer_NSE.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 13830,
+      "sha256": "e940a98671f3da4cf62a3f1f327e1a769ee729cab37ee17befec2b7cfc56082b",
+      "git_blob_sha1": "d1a87c66e9be969502e120a2522e0461f9f90510",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/Crossformer.py",
+      "target_path": "models/Crossformer.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 6997,
+      "sha256": "ad9028f18a5974a4351ae980794a3fdf5ede3907602449c526879fe6c5be6e5e",
+      "git_blob_sha1": "d43be11030e0842bd4376ec673c96fec185a6b7a",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/DLinear.py",
+      "target_path": "models/DLinear.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 4586,
+      "sha256": "63c9071d0a8fe4b2d7072647cc8560965a04464af7da5d538a9721122aa472a2",
+      "git_blob_sha1": "6b68047258879b444eb4c075becc143c4bddbe81",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/ETSformer.py",
+      "target_path": "models/ETSformer.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 4599,
+      "sha256": "3cd25f1ea4dc18e926720b2976d86820363dcc5db0436e490f2b794630086035",
+      "git_blob_sha1": "a79b3da7dd1017da225747eb26dcae9bfb02df84",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/FEDformer.py",
+      "target_path": "models/FEDformer.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 8449,
+      "sha256": "c182172d67cce9d2e37cc29893d4fe7ad82aa79ce575422a8e2564e6b07682dd",
+      "git_blob_sha1": "9a4933e9cd5f21cecb9a5ffd2a11f9870aff55d1",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/FiLM.py",
+      "target_path": "models/FiLM.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 11661,
+      "sha256": "58e5efd99c96d6267c18c53ff75ca6b4d73652a3b44a73dc2ea3a7e9797b9720",
+      "git_blob_sha1": "d47891518307e32cec8f92c1d63936772b701bab",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/FreTS.py",
+      "target_path": "models/FreTS.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 4630,
+      "sha256": "2b6c9e0cd3d4f42bc74736343147812db94f029f1a8b13b098b9841705de5c18",
+      "git_blob_sha1": "ca4e0b648db42a1846b7a0a9a661a39177f47005",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/GraphAttentionConv.py",
+      "target_path": "models/GraphAttentionConv.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 2507,
+      "sha256": "0cd07b4c59faeade807ff3442d91c14af6f9919f6f7c32b86453a1a463541629",
+      "git_blob_sha1": "faa3d94daee0767f41bfbd9a9133a77c8dd06c43",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/GraphV3_CLV1_Patch.py",
+      "target_path": "models/GraphV3_CLV1_Patch.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 5678,
+      "sha256": "8e42c30a2a50f2068930e4890f1f783cee3d931fcc0ac7b99fe30a7bebe156ef",
+      "git_blob_sha1": "43b8fdc103977495b15e75082b7b89065447d06f",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/Graphformer.py",
+      "target_path": "models/Graphformer.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 6494,
+      "sha256": "8c5fbcd3712bbd71e1d0f027791ae120745f07bf3326c62d0de9f9462cb1e258",
+      "git_blob_sha1": "654d3841ee753fc2a3ca1b47341c3287417dcd79",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/Graphformer2.py",
+      "target_path": "models/Graphformer2.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 5176,
+      "sha256": "3ef1bb1122a3799b80d72d2357a3783586a7b4de8266572d3e85003f3b43bf2c",
+      "git_blob_sha1": "bf94bf1fd89d6dff96edadda194cbbd61257c9b1",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/GraphformerCE.py",
+      "target_path": "models/GraphformerCE.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 5998,
+      "sha256": "eb1c02f0b14048b51bfbdd1ac61f9c0afb142b61ece276f4a43cedbc7a396bd0",
+      "git_blob_sha1": "714a1da05ac3061507ab6f9a0f9063951bc13c98",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/GraphformerTFCE.py",
+      "target_path": "models/GraphformerTFCE.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 6205,
+      "sha256": "9872de67fc1cd91678e1141bf8a5023a073e2e4404c75324675187ffadd94779",
+      "git_blob_sha1": "cde527e8468b64fc5f785253ebc88975a4c7c29b",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/GraphformerTFCE_v2.py",
+      "target_path": "models/GraphformerTFCE_v2.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 6607,
+      "sha256": "0855d1b55fad84e100022f24adcb896088b33b7b6d6292818fff03876265342e",
+      "git_blob_sha1": "532b0b733e039d613e1c8e1354683539934cbb87",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/GraphformerV2.py",
+      "target_path": "models/GraphformerV2.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 5178,
+      "sha256": "ef7944dfd3e014c741e70712836e82993bfd635b7fa1bf575b8e8a35d0ce828b",
+      "git_blob_sha1": "5b4a90a9e4a49225326ac6ce5976de7062600112",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/GraphformerV3.py",
+      "target_path": "models/GraphformerV3.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 5531,
+      "sha256": "aa60e466360d4a3986051744a3aa77b7fec98beb0aa4e30a3a9d96053d6cbdee",
+      "git_blob_sha1": "8a8c2ae405d69bc4277d22c2e6b6ace6c751ce42",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/GraphformerV3_CLV1.py",
+      "target_path": "models/GraphformerV3_CLV1.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 6003,
+      "sha256": "171adb449a41e56461b3bcf14a3de38cc900ba55b7d454d85d369777168f074e",
+      "git_blob_sha1": "321dc932e4658d2543416a75b0202283f752f84a",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/GraphformerV4.py",
+      "target_path": "models/GraphformerV4.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 5568,
+      "sha256": "f191d608aa7f66e35bc973dcf861b42d0ac8db8daf73c97fb9f2a5410fb8ff81",
+      "git_blob_sha1": "c928e3031b0b220c26198445331895ffb73e9255",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/GraphformerV5.py",
+      "target_path": "models/GraphformerV5.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 5740,
+      "sha256": "5af159451caae60968c5202dccf779b990d66a094c1f6e4eaf658571c929e722",
+      "git_blob_sha1": "4b462e4c96176ccde1ffbc3a551abca06ef7b83c",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/Graphformer_CL.py",
+      "target_path": "models/Graphformer_CL.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 6085,
+      "sha256": "fb6e9f575aaed6760c441a4e1ea4fd9bc725ff04cff2a957fd3b80f906e493de",
+      "git_blob_sha1": "fb8fd19f957f8675b03c5189f6a17d85fcb701c7",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/Informer.py",
+      "target_path": "models/Informer.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 6414,
+      "sha256": "0751a7726136d4a913efb8e4bed4c8b988c26bd230aefcdd91fb3916b0a72625",
+      "git_blob_sha1": "1b5e9ec890ecf9528a85495d79127c00359005e9",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/Koopa.py",
+      "target_path": "models/Koopa.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 13374,
+      "sha256": "056464ecec26ff00893f8ff4c372992c1c46c0563990d7c0593a945b8d7c4402",
+      "git_blob_sha1": "0eea94155561b56bc0fae055f157098627db54a9",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/Liconvformer.py",
+      "target_path": "models/Liconvformer.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 5700,
+      "sha256": "169664c21cab7af94131885720441a5d9ea59918f9664d1395470a538d581e65",
+      "git_blob_sha1": "59a32632cfcc78f12390a4f0d38dbb37d8770a07",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/LightTS.py",
+      "target_path": "models/LightTS.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 5340,
+      "sha256": "4cc9574f97873a0ef11525acc7ce785cc853cb0c9ea9f350760ed1f98456d501",
+      "git_blob_sha1": "23ee001fe44eb15340383b3b1a63a2d1fd250397",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/MICN.py",
+      "target_path": "models/MICN.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 9901,
+      "sha256": "458a8ac79785f3228c0c04077b61729086b8a021c774daf6fa5de35caa35c4f8",
+      "git_blob_sha1": "aeac693240d647c8585c03cb33046e0f1ced194e",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/Mamba.py",
+      "target_path": "models/Mamba.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 1664,
+      "sha256": "1fd6bd654583b3cbfda09f9e152e81e53a83bc986cd62743fd120c9ed2f92aea",
+      "git_blob_sha1": "3389b1ecc41135d6d18433c674bf43d9d12426d2",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/MambaSimple.py",
+      "target_path": "models/MambaSimple.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 6120,
+      "sha256": "25a86518202d3a995514c60e17a2c754aeb01d0d9d568fc0bbfde470030cae6e",
+      "git_blob_sha1": "b7670a970fca53fc65b807854f8d978ae22d1627",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/Nonstationary_Transformer.py",
+      "target_path": "models/Nonstationary_Transformer.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 9795,
+      "sha256": "ca6ba3dc5c6ee948e0e9a961d7bf340fb2395af9095ad76d574d3f82c9dd4650",
+      "git_blob_sha1": "9abc2dff2a4f15c711d31a18841f05f41d3e2aa6",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/PatchGraph.py",
+      "target_path": "models/PatchGraph.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 8607,
+      "sha256": "4f5da7f1b41d32aec1bcd380b4d9e712fbc4c253e2a80cdd36f690953f6262b9",
+      "git_blob_sha1": "0098efc08e7de51d50d2f8c61029f3e0107a3086",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/PatchTST.py",
+      "target_path": "models/PatchTST.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 9090,
+      "sha256": "48c709ef1936cd4fb3d4b1634c435fcf721a2c2846cbd1f851630dd1979e1839",
+      "git_blob_sha1": "ec90c2e9f8f7f1f46cb634441fe3553b9a58fffb",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/Pyraformer.py",
+      "target_path": "models/Pyraformer.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 4215,
+      "sha256": "6ec9a21d56fa47b81b706b05b7caf76f440daf3cb4ffe2dca9d2f149b02dd877",
+      "git_blob_sha1": "d92693c09d95c0866e539517a491c9029e5ec960",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/Reformer.py",
+      "target_path": "models/Reformer.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 5090,
+      "sha256": "d559a572111615a3a6c0b2ed25e29a2678997a6406d44814aba97b24c1c63517",
+      "git_blob_sha1": "b29336c09fff873f46a0feadc1223aa37c157f55",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/Roformer.py",
+      "target_path": "models/Roformer.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 61626,
+      "sha256": "9d2f2b304ebfdecb7b4f9edb371efa0781f33fd3ced580e3ba620ac722f5a1d9",
+      "git_blob_sha1": "13554fe1614155e8293b5845c02698afd7a89925",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/SegRNN.py",
+      "target_path": "models/SegRNN.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 4215,
+      "sha256": "764d4ad950ee65162c70746248754942cfb4ba661162d515caab0a4eedd12252",
+      "git_blob_sha1": "afff1bc07dd14d227bbecdd36941d57f8aa8f63e",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/TSMixer.py",
+      "target_path": "models/TSMixer.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 1814,
+      "sha256": "a82942ddc22cba59f4161f3ea480eb0e474eba6f0ab2d13f2bd949f100b2ce87",
+      "git_blob_sha1": "76884d467f17d64aa87d8e22cc9f0aa6231914cf",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/TemporalFusionTransformer.py",
+      "target_path": "models/TemporalFusionTransformer.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 14027,
+      "sha256": "f1b348f304bcf8954059eaa356a2b2bafd73c2278e85bd62be5f794e73e59388",
+      "git_blob_sha1": "564c835022c82e516d7e20133d6153fc45be20df",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/TiDE.py",
+      "target_path": "models/TiDE.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 7028,
+      "sha256": "7216f6d8b18f03bd77274ed5d7397e1ff57d5a48cefaa937ee08f402fda048c0",
+      "git_blob_sha1": "f6c25294c74d628c847accf6dffd7e3c9b8fd1cc",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/TimeMixer.py",
+      "target_path": "models/TimeMixer.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 14974,
+      "sha256": "ea8ee84089a6f3b7cb458b015fa9198eb7dd97b52c5252b5dbac4847075c6d39",
+      "git_blob_sha1": "1c48d1e1e02306f293e1e45a5eff9c652192beba",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/TimesNet.py",
+      "target_path": "models/TimesNet.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 8684,
+      "sha256": "2d9dcb130bc443112ed14e29f2181c77c6af66f31e375bc99d0d0d825993740e",
+      "git_blob_sha1": "c4bb86f35db94f75dc73f23414c3a3d634c41c63",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/Transformer.py",
+      "target_path": "models/Transformer.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 5507,
+      "sha256": "541ffa1d8d376d3ff31bc83d7a623c73ac075b28a0dc8077e1968fe010559912",
+      "git_blob_sha1": "f512cd26c0cd5c006f369edd80e931cc41eb2694",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/WDCNN.py",
+      "target_path": "models/WDCNN.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 2130,
+      "sha256": "de3834fdbded393c6731ac0b7420a5bd00b17466e8eff4a1ef54a5e19cc764ea",
+      "git_blob_sha1": "afc09f5941302f4f1928e5cb02cc2e1165cde424",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/__init__.py",
+      "target_path": "models/__init__.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "git_blob_sha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "models/iTransformer.py",
+      "target_path": "models/iTransformer.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 5811,
+      "sha256": "0670509ecc055534b355f362bc822b6cf4eff4550529019ebbb08fbc237c6df9",
+      "git_blob_sha1": "62088450f9ae1aa8f8969a4dbbbf5dfdbeb25692",
+      "group": "models",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "requirements.txt",
+      "target_path": "requirements.txt",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 185,
+      "sha256": "ffa6805ea0e9cde7f2476a3ca9c948f71714b174946c59e4be041c3165621fe4",
+      "git_blob_sha1": "49bb4a3c7d7e2f09a75bd80c40106368e1efa470",
+      "group": "dependency-baseline",
+      "byte_identical_to_commit": true,
+      "role": "上游依赖基线（上游 pin，含已知过时版本）"
+    },
+    {
+      "source_path": "run.py",
+      "target_path": "run.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 15419,
+      "sha256": "971f731250af960b36ad31f7191589d83609984a5881d2d3f4914729d92653ee",
+      "git_blob_sha1": "8250ae1452e741e3a9e4554f4e82869900fcd48c",
+      "group": "entry",
+      "byte_identical_to_commit": true,
+      "role": "上游单机复现入口（原样保留；见 known_gaps[0]）"
+    },
+    {
+      "source_path": "utils/ADFtest.py",
+      "target_path": "utils/ADFtest.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 2490,
+      "sha256": "fcc30ead66778d2f70409740f8d54287fbeb032cd080695879a370722f7a4b26",
+      "git_blob_sha1": "967f776aaf6613ac87d62d85d1cf1788d565ad56",
+      "group": "utils",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "utils/__init__.py",
+      "target_path": "utils/__init__.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "git_blob_sha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "group": "utils",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "utils/augmentation.py",
+      "target_path": "utils/augmentation.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 18513,
+      "sha256": "dc366592b2db14cb89bf31d64c0a39706ed0c0dadd4635d528a76a9a0f2c2b77",
+      "git_blob_sha1": "64b194d31092fac4565d71d404eb7298d2c05912",
+      "group": "utils",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "utils/dtw.py",
+      "target_path": "utils/dtw.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 7197,
+      "sha256": "a12084ab35783e4c09ddfadb54b0253f1fa8a3499abd88c772f93f499bcffa2a",
+      "git_blob_sha1": "941eae8e227c441da4e7f472e310d3f7bb999a5b",
+      "group": "utils",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "utils/dtw_metric.py",
+      "target_path": "utils/dtw_metric.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 8595,
+      "sha256": "3b4cab320d9b2c4774431b9915aa9245e92334ba17edae4640196ad18101863d",
+      "git_blob_sha1": "6445d28226c3a10c8f028247d2baafa2a006544a",
+      "group": "utils",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "utils/losses.py",
+      "target_path": "utils/losses.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 15876,
+      "sha256": "eb4822dae35ddbfabd4719b1490f29476733f1a177e8e1c1fdc3f9196da57fa9",
+      "git_blob_sha1": "13cd65c8ff2a6bec986ce4a6440a4805ed8b167d",
+      "group": "utils",
+      "byte_identical_to_commit": true,
+      "role": "对比学习与平衡损失（后续 FedCoSP 方法阶段会用）"
+    },
+    {
+      "source_path": "utils/m4_summary.py",
+      "target_path": "utils/m4_summary.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 6174,
+      "sha256": "bfc7ba06736c3919b4542b0e68a15280642d80989a7f837132121136e8a4e8a7",
+      "git_blob_sha1": "acd50fef8e3df6185598cc2c2afc8f40dd573ec1",
+      "group": "utils",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "utils/masking.py",
+      "target_path": "utils/masking.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 832,
+      "sha256": "02f453e52cfaec65e34132923add80e7132f188706680fa86d7bd884976e09ef",
+      "git_blob_sha1": "a19cbf63b8d1d1927eceabcbe4a1b5313238b75b",
+      "group": "utils",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "utils/metrics.py",
+      "target_path": "utils/metrics.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 866,
+      "sha256": "743a63a7d2661c994027bdbf5bffe8a2892e5ca381b9b319d5e0fb2715cf53ff",
+      "git_blob_sha1": "b4f5a76b8a96ec080401451ac54f66370dd794f8",
+      "group": "utils",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "utils/print_args.py",
+      "target_path": "utils/print_args.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 3210,
+      "sha256": "686fc926aeebd7c87cfbfcb69f755af4e939cdbca416994fd0c287e2178401a8",
+      "git_blob_sha1": "b96d113aa8131743f6da5d8b95f711460d834686",
+      "group": "utils",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "utils/timefeatures.py",
+      "target_path": "utils/timefeatures.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 4369,
+      "sha256": "319b3da2ef15ccae95162b1b4f4a9a0b0da63fa0062a7f6006a06dd567258d85",
+      "git_blob_sha1": "7c1297293891c1c86ec938edf95e5fa3f7e52261",
+      "group": "utils",
+      "byte_identical_to_commit": true
+    },
+    {
+      "source_path": "utils/tools.py",
+      "target_path": "utils/tools.py",
+      "source_commit": "001f421bb716e0f48112fba2505f9359b468703b",
+      "size_bytes": 5694,
+      "sha256": "6b94d0d624f2315e24a99cc6fc9cc0b8242303fbbe8de6fa48792f3f296451a3",
+      "git_blob_sha1": "25075f18fd0ee49eb4151cd2a5cc06db3576135e",
+      "group": "utils",
+      "byte_identical_to_commit": true,
+      "role": "EarlyStopping / 学习率调整 / cal_accuracy 等训练辅助"
+    }
+  ],
+  "verification": {
+    "byte_identity": {
+      "method": "每个目标文件重新计算 git blob 哈希与 SHA-256，与来源提交对象比对",
+      "result": "94/94 byte-identical"
+    },
+    "module_import_sweep": {
+      "method": "逐个 import 全部 92 个迁移模块",
+      "ok": 89,
+      "failed": [
+        {
+          "module": "models.Roformer",
+          "error": "ImportError: attempted relative import beyond top-level package"
+        },
+        {
+          "module": "layers.DAGCN",
+          "error": "ModuleNotFoundError: No module named 'torch_geometric'"
+        },
+        {
+          "module": "utils.ADFtest",
+          "error": "ModuleNotFoundError: No module named 'arch'"
+        }
+      ],
+      "note": "3 个失败模块均不在分类入口闭包内，详见 known_gaps[1]"
+    },
+    "classification_entry_closure": {
+      "targets": [
+        "exp.exp_basic",
+        "exp.exp_classification",
+        "data_provider.data_factory",
+        "utils.tools",
+        "utils.losses",
+        "models",
+        "Exp_Classification symbol"
+      ],
+      "result": "全部解析成功（含 Exp_Classification 符号）"
+    },
+    "shape_contract_probe": {
+      "method": "用 run.py 的真实 argparse 默认值构造模型，在随机张量上做一次前向（工程自检，不产生实验结果）",
+      "input": "[8, 1024, 1] + padding_mask [8, 1024]",
+      "result": [
+        {
+          "model": "CNNLSTM",
+          "ok": true,
+          "input": [
+            8,
+            1024,
+            1
+          ],
+          "logits": [
+            8,
+            2
+          ],
+          "tuple_output": false
+        },
+        {
+          "model": "WDCNN",
+          "ok": true,
+          "input": [
+            8,
+            1024,
+            1
+          ],
+          "logits": [
+            8,
+            2
+          ],
+          "tuple_output": false
+        },
+        {
+          "model": "Transformer",
+          "ok": true,
+          "input": [
+            8,
+            1024,
+            1
+          ],
+          "logits": [
+            8,
+            2
+          ],
+          "tuple_output": false
+        },
+        {
+          "model": "GraphformerTFCE",
+          "ok": true,
+          "input": [
+            8,
+            1024,
+            1
+          ],
+          "logits": [
+            8,
+            2
+          ],
+          "tuple_output": true
+        },
+        {
+          "model": "GraphAttentionConv",
+          "ok": true,
+          "input": [
+            8,
+            1024,
+            1
+          ],
+          "logits": [
+            8,
+            2
+          ],
+          "tuple_output": true
+        }
+      ],
+      "note": "GraphformerTFCE / GraphAttentionConv 返回 tuple，需要第三步的 forward_classification() 适配"
+    },
+    "upstream_entry_import": {
+      "ok": false,
+      "error": "ModuleNotFoundError: No module named 'exp.exp_long_term_forecasting'"
+    },
+    "environment": {
+      "interpreter": "D:/Python/Anaconda/python.exe",
+      "python": "3.12.3",
+      "torch": "2.3.1+cpu（D:/Python/Anaconda/Lib/site-packages/torch）",
+      "numpy": "1.26.4",
+      "pandas": "2.2.2",
+      "note": "不使用项目内 venv，直接用本机 base Anaconda python；本机不做训练，正式运行在部署机上进行。",
+      "installed_for_import_acceptance": [
+        "einops==0.8.2",
+        "reformer-pytorch==1.4.4",
+        "sktime==1.2.0",
+        "patool==4.1.0",
+        "axial-positional-embedding==0.3.12",
+        "local-attention==1.11.2",
+        "product-key-memory==0.3.0",
+        "colt5-attention==0.11.2",
+        "hyper-connections==0.4.2",
+        "scikit-base==1.1.1"
+      ],
+      "install_note": "安装时用约束文件固定 torch==2.3.1 / numpy==1.26.4 / pandas==2.2.2 / scipy==1.13.1 / scikit-learn==1.4.2，未改动已装版本；reformer-pytorch 的传递依赖曾试图拉入第二份 torch，已被约束拦下。",
+      "version_drift_note": "requirements.txt 为上游旧 pin（torch==1.7.1、numpy==1.23.5、sktime==0.16.1 等），在当前 Python 3.12 环境下未按旧 pin 安装；实际验证版本见上。"
+    }
+  },
+  "known_gaps": [
+    {
+      "id": "run-entry-import",
+      "summary": "`import run` 在新工程失败：run.py 顶部还 import 了 6 个未迁移的 exp 模块。",
+      "evidence": "ModuleNotFoundError: No module named 'exp.exp_long_term_forecasting'",
+      "missing_modules": [
+        "exp.exp_long_term_forecasting",
+        "exp.exp_imputation",
+        "exp.exp_short_term_forecasting",
+        "exp.exp_anomaly_detection",
+        "exp.exp_classification_cl",
+        "exp.exp_classification_v2"
+      ],
+      "impact": "分类入口模块 exp.exp_classification 及其依赖闭包全部可解析；但 run.py 作为整体无法 import，因此上游单机入口当前不可直接运行。",
+      "status": "按实施确认结论保留为已知未解决问题（不补齐这 6 个文件）"
+    },
+    {
+      "id": "module-import-gaps",
+      "summary": "3 个已迁移模块在声明的依赖基线下无法 import（均不在分类入口闭包内，也未被任何迁移代码引用）。",
+      "modules": [
+        {
+          "module": "models.Roformer",
+          "cause": "上游文件使用 transformers 包内部相对导入（from ...activations import ...），脱离 transformers 无法作为独立模块导入；迁移代码中无任何引用。",
+          "class": "upstream-broken"
+        },
+        {
+          "module": "layers.DAGCN",
+          "cause": "依赖 torch_geometric；requirements.txt 未声明该依赖；迁移代码中无任何引用。",
+          "class": "undeclared-dependency"
+        },
+        {
+          "module": "utils.ADFtest",
+          "cause": "依赖 arch；requirements.txt 未声明该依赖；迁移代码中无任何引用。",
+          "class": "undeclared-dependency"
+        }
+      ],
+      "status": "记录为已知缺口，不追加未声明依赖"
+    }
+  ]
+}
