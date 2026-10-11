@@ -10,6 +10,8 @@
 | 2026-10-11 | 方案 | 增加固定的本地—Git—服务器验证流程：服务器 A6000、项目 `/home/fwl/Project/fedcosp`、数据 `/home/fwl/Project/dataset/RotateBearing`；每轮使用 Setting1 的 5 客户端，运行 1 个全局轮次和每客户端 1 个本地 epoch。 | 用户提供的服务器与同步约束 | 仅更新方案与日志；未连接服务器、未推送代码、未拉取代码、未运行训练。 | 完成 | 后续代码修改按新三步流程验证。 |
 | 2026-10-11 | Git 同步 | 本地 origin 从 HTTPS 改为 SSH；修正本日志中 `MIGRATION_MANIFEST.json` 的校验值为仓库 LF 版本；提交并推送方案更新与日志修正。 | 方案 §3 本地—Git—服务器三步流程 | 本地 SSH 认证与 `git ls-remote` 通过；提交推送后由 A6000 执行 `git pull --ff-only`。 | 完成 | 按方案 §3 步骤 3 在 A6000 上验证第一阶段代码。 |
 | 2026-10-11 | 第一阶段验收 | 新增 `tests/verify_phase1_migration.py`：迁移清单 SHA-256/blob 追溯、迁移模块导入与分类入口闭包、`[B,L,C]`+padding_mask→`[B,K]` 协议自检；本地（base Anaconda，CPU）先跑通。 | 方案 §4 第一步迁移完成条件、§3 三步流程 | 本地：94/94 校验通过、导入 89/92（3 个已知缺口）、闭包全通过、5 个模型 `[8,1024,1]`→`[8,2]`，VERDICT: PASS。工程自检，不含数据与训练。 | 完成 | 推送后在 A6000 的 conda torch 环境复跑。 |
+| 2026-10-11 | 第一阶段验收 | A6000 复跑同一脚本：`git pull --ff-only` 到 `1d27658` 后以 conda torch 环境执行 `tests/verify_phase1_migration.py --source-repo /home/fwl/Project/time-series-lib`。 | 提交 `1d27658`、服务器 `/home/fwl/Project/fedcosp`、来源仓库 `/home/fwl/Project/time-series-lib` | 退出码 0，VERDICT: PASS：94/94 目标文件与来源提交 blob 一致；分类入口闭包 7 项全通；5 个模型在 cuda:2 上 `[8,1024,1]`→`[8,2]`。第一阶段验收完成。 | 完成 | 进入第二步联邦数据读取；先处理下方记录的服务器根分区写满问题。 |
+| 2026-10-11 | 环境告警 | 检查服务器磁盘时发现根分区 `/dev/nvme1n1p2` 已 100% 占用（1.9T 用满、可用 0），`/tmp` 位于该分区，写日志即报 `No space left on device`。 | `df -h`、验证脚本执行时的 tee 报错 | 项目目录与数据在 `/home`（剩 1.3T）不受影响；未清理任何文件，未判断归属。 | 待处理 | 需要用户确认后再清理或迁移 `/tmp`。 |
 
 ## 第一步迁移记录（2026-10-10）
 
@@ -53,6 +55,42 @@
 ### 下一步
 
 进入第二步：在不改写 `E:\Code\RotateBearing\00Base` 的前提下新增 `data_provider/federated_dataset.py`、`data_provider/federated_data.py`、`data_provider/dataset_audit.py` 与 `configs/fedcosp/rotatebearing_setting2.json`，为 14 个客户端构建 TRAIN/VAL/TEST DataLoader，并同时提供本地 4/5 类标签与 `normal/fault` 共享标签。
+
+## 第一阶段服务器验证记录（2026-10-11）
+
+按方案 §3 的三步流程执行。第一阶段是代码迁移验收，**不涉及数据集、setting、联邦轮次、参与客户端和 checkpoint**；这些字段从第二、三步的验证记录开始填写。
+
+### Git 一致性
+
+- 本地提交：`1d27658ed8abedc03d872508620701183710503c`（`test: 新增第一阶段迁移验收脚本并在本地跑通`），其父提交 `bbe4461`。
+- 服务器项目目录：`/home/fwl/Project/fedcosp`。`git pull --ff-only origin master` 前工作区无未提交改动，拉取为快进（`bbe4461..1d27658`），拉取后 `git rev-parse HEAD` = `1d27658ed8abedc03d872508620701183710503c`，与本地一致。
+
+### 服务器环境
+
+- 解释器：`/home/fwl/miniconda3/envs/torch/bin/python`，Python 3.7.12。
+- `torch` 1.13.1+cu116，`torch.version.cuda` = 11.6，`torch.cuda.is_available()` = True，共 4 张 NVIDIA RTX A6000（驱动 595.71.05 / CUDA 13.2）。
+- 验证时显存空闲：gpu0 3.3 GiB、gpu1 3.3 GiB、gpu2 47.1 GiB、gpu3 47.1 GiB（gpu0/gpu1 被 vLLM 占用，gpu3 有训练进程在跑）；`--device auto` 因此选中 `cuda:2`。
+- 该环境已具备 einops 0.6.1、reformer-pytorch 1.4.4、sktime 0.19.2、patool 1.12、scikit-base 0.4.6、numpy 1.21.6、pandas 1.3.5、scipy 1.7.3、scikit-learn 1.0.2；**未安装任何依赖、未改动环境**。
+
+### 执行命令与结果
+
+```text
+cd /home/fwl/Project/fedcosp
+git pull --ff-only origin master
+~/miniconda3/envs/torch/bin/python tests/verify_phase1_migration.py --source-repo /home/fwl/Project/time-series-lib
+```
+
+退出码 **0**，`VERDICT: PASS`。
+
+1. **迁移清单可追溯**：94/94 目标文件 SHA-256 一致；来源仓库 `/home/fwl/Project/time-series-lib` 解析到提交 `001f421bb716e0f48112fba2505f9359b468703b`，94/94 blob 与来源提交对象一致。这是在另一台机器、另一份来源克隆上独立复核的结果。
+2. **迁移模块导入与分类入口闭包**：92 个迁移模块导入 89 个；3 个失败均为已记录缺口且不在分类闭包内——`layers.DAGCN`（缺 `torch_geometric`）、`models.Roformer`（上游相对导入，服务器上抛 `ValueError` 而非 `ImportError`，成因相同）、`utils.ADFtest`（该环境先缺 `statsmodels`，本机缺 `arch`）。分类入口闭包 `exp.exp_basic`、`exp.exp_classification`、`data_provider.data_factory`、`utils.tools`、`utils.losses`、`models` 与 `Exp_Classification` 符号全部 ok；`import run` 仍因 6 个未迁移的非分类 `exp_*` 模块失败（方案 §10 已规定后续以新增 `run_federated.py` 为准）。
+3. **分类输入协议**：`CNNLSTM`、`WDCNN`、`Transformer`、`GraphformerTFCE`、`GraphAttentionConv` 在 `cuda:2` 上以 `[8,1024,1]` + `padding_mask[8,1024]` 前向，全部输出 `[8,2]`；`GraphformerTFCE` 与 `GraphAttentionConv` 返回 tuple，第三步 `forward_classification()` 必须处理。
+
+本次为代码门槛验证，使用随机张量，不含数据集、不含训练、不含 checkpoint，不能进入实验结果、消融表或模型选择。
+
+### 本轮新增未解决问题
+
+1. **服务器根分区写满**：`/dev/nvme1n1p2`（挂载 `/`，1.9T）已 100% 占用、可用 0，`/tmp` 就在该分区上，验证时 `tee` 直接报 `No space left on device`。项目目录与数据都在 `/home`（剩 1.3T），当前不受影响，但后续 pip 安装、临时文件、部分库的缓存会失败。未清理任何文件，也未判断文件归属，等确认后再处理。
 
 ## 记录规则
 
