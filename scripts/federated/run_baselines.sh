@@ -179,9 +179,10 @@ echo ""
 echo "================ 汇总 ================"
 printf "%-22s %-6s %-10s %8s  %s\n" "实验" "GPU" "状态" "耗时(s)" "产物目录"
 if [ -s "$SUMMARY_FILE" ]; then
-    while IFS='|' read -r name gpu status seconds out_dir; do
+    # 队列是并行的，两个子 shell 写文件的先后不确定，排序后输出才是稳定顺序
+    sort "$SUMMARY_FILE" | while IFS='|' read -r name gpu status seconds out_dir; do
         printf "%-22s %-6s %-10s %8s  %s\n" "$name" "$gpu" "$status" "$seconds" "$out_dir"
-    done < "$SUMMARY_FILE"
+    done
 else
     echo "(没有记录到任何实验)"
 fi
