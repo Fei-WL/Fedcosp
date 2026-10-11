@@ -7,6 +7,8 @@
 | 2026-10-10 | 方案 | 重写总体实施方案：以代码迁移、联邦数据读取、通用基础联邦学习三步为主线；明确全量 Setting2 正式实验与代码自检的边界。 | `E:\Code\time-series-lib`、`E:\Code\RotateBearing\00Base` 的既有审查结论 | 仅文档修改；未复制代码、未安装依赖、未修改数据。 | 完成 | 等待方案确认后，由实施人员执行第一步迁移。 |
 | 2026-10-10 | 第一步迁移 | 从来源提交 `001f421b` 迁入 94 个文件（`models/` 46、`layers/` 26、`utils/` 12、`data_provider/` 5、`exp/` 3、`run.py`、`requirements.txt`），生成 `MIGRATION_MANIFEST.json`；新建项目内 `.venv` 并补齐 einops / reformer-pytorch / sktime / patool。 | `E:\Code\time-series-lib` 干净提交 `001f421bb716e0f48112fba2505f9359b468703b`（不带入工作区未提交改动） | 94/94 文件与提交对象字节一致；分类入口依赖闭包全部导入成功；5 个分类模型在 `[8,1024,1]` 上输出 `[8,2]`。工程自检，未使用任何数据集、未训练、不产生实验结果。 | 完成（含 1 项未解决问题） | 未解决问题见下方明细；随后进入第二步联邦数据读取。 |
 | 2026-10-10 | 环境调整 | 删除项目内 `.venv`，改用本机 base Anaconda `D:\Python\Anaconda\python.exe`（torch 2.3.1+cpu）；把 einops / reformer-pytorch / sktime / patool 装进 base 环境，未改动任何已装版本；在 base 环境重跑导入验收。 | 实施确认：直接用本地 torch，本机不做训练，正式运行在部署机 | 重跑结果与首轮一致：94/94 字节一致、模块导入 89/92、分类入口闭包全部成功、5 个模型 `[8,1024,1]`→`[8,2]`、`import run` 仍失败。自检以 `PYTHONDONTWRITEBYTECODE=1` 运行，项目内无 `__pycache__`。 | 完成 | 更新 `MIGRATION_MANIFEST.json` 的环境段与校验值。 |
+| 2026-10-11 | 方案 | 增加固定的本地—Git—服务器验证流程：服务器 A6000、项目 `/home/fwl/Project/fedcosp`、数据 `/home/fwl/Project/dataset/RotateBearing`；每轮使用 Setting1 的 5 客户端，运行 1 个全局轮次和每客户端 1 个本地 epoch。 | 用户提供的服务器与同步约束 | 仅更新方案与日志；未连接服务器、未推送代码、未拉取代码、未运行训练。 | 完成 | 后续代码修改按新三步流程验证。 |
+| 2026-10-11 | Git 同步 | 本地 origin 从 HTTPS 改为 SSH；修正本日志中 `MIGRATION_MANIFEST.json` 的校验值为仓库 LF 版本；提交并推送方案更新与日志修正。 | 方案 §3 本地—Git—服务器三步流程 | 本地 SSH 认证与 `git ls-remote` 通过；提交推送后由 A6000 执行 `git pull --ff-only`。 | 完成 | 按方案 §3 步骤 3 在 A6000 上验证第一阶段代码。 |
 
 ## 第一步迁移记录（2026-10-10）
 
@@ -15,7 +17,7 @@
 - 来源提交：`001f421bb716e0f48112fba2505f9359b468703b`（subject `test`，提交时间 2026-09-13T17:34:49+08:00）。迁移时来源工作区处于 dirty 状态，有 4 处已修改（`analyze/build_efficiency_excel.py`、`analyze/profile_efficiency.py`、`scripts/classification/SEU/multiseed/Graphformer.sh`、`scripts/classification/efficiency/run.sh`）和 1 处未跟踪（`analyze/to_vertical_blocks.py`）；这些路径都不在迁移范围内，未带入，来源目录未被修改。
 - 提取方式：对每个文件执行 `git cat-file blob <sha>` 写出原始字节，再回算 git blob 哈希与 SHA-256 与提交对象比对。
 - 首轮尝试 `git archive` + tar 失败：来源仓库 `core.autocrlf=true`，`git archive` 把 94 个文件中的 90 个从 LF 改写成 CRLF，校验不一致。该方式已弃用，结论记录在 manifest 的 `source.rejected_method`。
-- 文件校验值：每个文件的来源相对路径、目标相对路径、来源提交、大小、SHA-256、git blob SHA-1 全部记入 `MIGRATION_MANIFEST.json`（94 条）。`MIGRATION_MANIFEST.json` 自身大小 50,098 字节，SHA-256 `483577F6F24BE971433467F12D567354F0DCA7609B10AA3A62F7BCADCF2FF2B1`（环境调整后重新生成的值）。
+- 文件校验值：每个文件的来源相对路径、目标相对路径、来源提交、大小、SHA-256、git blob SHA-1 全部记入 `MIGRATION_MANIFEST.json`（94 条）。该文件的规范形态是仓库里的 LF 版本：48,858 字节，SHA-256 `e3d539a7f3389e5781a817164b18d75d22f2c9a5d89a0607843b6104ce811986`（Linux 检出即 A6000 上的值与此一致）。Windows 工作区因本地 `core.autocrlf=true` 落成 CRLF 版本（50,098 字节，SHA-256 `483577f6f24be971433467f12d567354f0dca7609b10aa3a62f7bcadcf2ff2b1`），两者 JSON 内容逐字段相同；校验以 LF 版本为准。
 
 ### 迁移范围
 
@@ -45,7 +47,7 @@
 
 1. **`import run` 失败**（本轮唯一未满足项）：`run.py` 顶部除 `exp_classification` 外还 import 了 6 个未迁移模块，报 `ModuleNotFoundError: No module named 'exp.exp_long_term_forecasting'`。因此分类入口模块本身可解析，但 `run.py` 作为整体不可导入、不可直接运行。可选解法：(a) 后续补迁这 6 个 `exp_*.py`（它们只依赖已迁入的 `utils/`、`data_provider/`、`exp_basic`，不引入新依赖）；(b) 在第二/三步为分类任务提供新的入口脚本，`run.py` 仅作来源留档。
 2. 3 个模块在声明依赖基线下不可导入（见验证 2），属已知缺口。
-3. 项目已在 2026-10-10 执行 `git init`（分支 `master`，尚无提交），但还没有 `.gitignore`；`__pycache__/`、`outputs/`、`checkpoints/` 等运行产物需要忽略，否则首次 `git add .` 会带进来。首轮建的 `.venv` 已删除，不再是问题。
+3. `.gitignore` 目前只有一行 `checkpoints`，未覆盖 `__pycache__/`、`*.pyc`、`outputs/`；第二/三步产生训练输出后容易被误提交。首轮建的 `.venv` 已删除，不再是问题。
 
 ### 下一步
 

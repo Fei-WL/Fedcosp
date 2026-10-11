@@ -1,6 +1,6 @@
 # FedCoSP 代码迁移与实施方案
 
-> 状态：方案待确认，2026-10-10。本文规定后续代码实施边界；当前仅维护文档，不迁移或修改算法代码。
+> 状态：第一步代码迁移已完成；第二步联邦数据读取尚未开始，2026-10-11。本文规定本地开发、Git 同步和服务器验证的固定边界。
 
 ## 1. 已确定的基础条件
 
@@ -10,6 +10,10 @@
 - **压力测试数据**：`Setting1` 的 5 客户端组合，用于更强的跨数据源异质性。
 - **共享语义任务**：`normal=0`，所有细粒度故障为 `fault=1`。每个客户端同时保留原来的 4/5 类本地诊断标签。
 - **预训练主骨干**：MOMENT-1-base，以 embedding 模式接入；GraphformerTFCE 与其他已迁移模型作为从零训练对照。
+- **服务器 GPU**：NVIDIA A6000；通过已配置的 SSH 可直接登录。
+- **服务器项目目录**：`/home/fwl/Project/fedcosp`。
+- **服务器数据根目录**：`/home/fwl/Project/dataset/RotateBearing`；联邦数据读取从其 `00Base/Setting1` 或 `00Base/Setting2` 子目录定位客户端数据。
+- **服务器运行环境**：现有 PyTorch 环境。每次验证先记录 Python、torch、CUDA 和 GPU 信息，不在未记录的情况下更换环境或安装依赖。
 
 数据细节、标签映射和预处理限制见 `DATASET_AUDIT_ROTATEBEARING.md`。MOMENT 的接入边界见 `MOMENT_BACKBONE_DECISION.md`。
 
@@ -17,11 +21,50 @@
 
 1. 先迁移可复用代码，再加联邦数据层和联邦训练层；不在旧训练流程中混入大量 server/client 分支。
 2. 联邦训练层必须能驱动已有的、满足分类输入协议的模型；不让 FedAvg 与某个特定模型实现绑定。
-3. 正式实验直接使用完整 `Setting2` 数据和预先写入配置的训练轮数、客户端数与随机种子。快速运行只用于检查 import、张量形状、设备、checkpoint 和聚合是否正确，不产生或报告实验结论。
+3. 正式实验直接使用完整 `Setting2` 数据和预先写入配置的训练轮数、客户端数与随机种子。服务器的一轮一 epoch 验证只用于检查本轮代码是否可运行，不产生或报告实验结论。
 4. 代码保持平铺、直接：函数只封装重复且有明确边界的逻辑；配置使用 JSON；不引入 Flower、Ray、分布式 RPC、注册器层级或不必要的策略类。
 5. 每次迁移、接口变更、配置变更和验证结论都追加到 `BUILD_LOG.md`，不覆盖已有记录。
 
-## 3. 三步基础建设
+## 3. 每轮本地—服务器验证流程
+
+每轮代码工作严格采用以下三个步骤，Git 是唯一同步方式；不通过手工复制文件、scp 或直接编辑服务器代码。
+
+### 步骤 1：本地编写代码
+
+- 仅在 `E:\Code\FedCoSP` 修改代码、配置和文档。
+- 修改完成后，在本地做静态检查和必要的接口检查；这类检查不构成实验。
+- `BUILD_LOG.md` 记录本轮变更、已知限制和待服务器验证的提交。
+- 提交前确认工作区只包含本轮相关文件。
+
+### 步骤 2：Git 上传，服务器拉取
+
+```text
+本地：git add <本轮文件> -> git commit -> git push origin master
+服务器：cd /home/fwl/Project/fedcosp -> git pull --ff-only origin master
+```
+
+服务器拉取后必须记录 `git rev-parse HEAD`，并与本地已推送提交一致。发生未提交改动、非快进拉取或提交不一致时，本轮停止验证；先在本地解决 Git 状态，再重新执行本步骤。
+
+### 步骤 3：服务器验证与本地修复循环
+
+服务器验证使用 Setting1 的全部 5 个客户端、1 个全局联邦轮次、每个参与客户端 1 个本地 epoch：
+
+```text
+dataset.root             = /home/fwl/Project/dataset/RotateBearing
+dataset.base_dir         = 00Base
+dataset.setting          = Setting1
+federated.rounds         = 1
+federated.local_epochs   = 1
+federated.participation  = 1.0
+```
+
+通过条件是：进程以零退出码结束、5 个客户端均完成本地训练和聚合、没有 traceback，并写出本轮预期的日志与 checkpoint。该验证使用完整 Setting1 数据，但只运行一轮一 epoch；它是代码门槛，不能进入实验结果、消融表或模型选择。
+
+验证前记录 `nvidia-smi`、Python 版本、`torch.__version__`、`torch.version.cuda`、`torch.cuda.get_device_name(0)`、执行命令和 Git commit。验证失败时，记录完整 traceback、服务器 commit、配置和环境信息到本地 `BUILD_LOG.md`，随后只在本地修改代码并从步骤 1 重新开始；不在服务器工作树上直接修补代码。
+
+推荐新增专用配置 `configs/fedcosp/server_validation_setting1.json`。它仅覆盖数据路径、Setting1、`rounds=1`、`local_epochs=1`、全参与和验证输出目录；正式 Setting2 的轮数、epoch、随机种子和结果配置不得被这个文件覆盖。
+
+## 4. 三步基础建设
 
 ### 第一步：迁移已有代码
 
@@ -131,7 +174,7 @@ class FederatedServer:
 
 “任意已有模型”指迁移后能够接受分类输入 `model(x, padding_mask, None, None)` 或可由 `forward_classification()` 以少量显式分支适配的模型。遇到输入协议不同的模型，只在 `model_io.py` 增加一个可见的适配分支，不向模型内部加入联邦代码。
 
-## 4. MOMENT 与现有模型的实验定位
+## 5. MOMENT 与现有模型的实验定位
 
 MOMENT-1-base 是正式全量实验的预训练主骨干：
 
@@ -143,7 +186,7 @@ x [B,1024,1] -> transpose -> MOMENT embedding [B,D] -> 2-class semantic head
 
 在第三步完成前，不实现共享–私有模块、多原型损失、LoRA、adapter 或全模型微调；这些属于基础联邦基线稳定后的 FedCoSP 方法阶段。
 
-## 5. 正式实验协议
+## 6. 正式实验协议
 
 基础联邦代码完成后，正式实验按以下顺序运行：
 
@@ -156,7 +199,7 @@ x [B,1024,1] -> transpose -> MOMENT embedding [B,D] -> 2-class semantic head
 
 `Setting1` 只在上述基线完成后作为压力测试，不与 Setting2 混合计算一个总分。
 
-## 6. 后续 FedCoSP 方法阶段
+## 7. 后续 FedCoSP 方法阶段
 
 基础联邦实验完成后，再按顺序实现：
 
@@ -167,7 +210,7 @@ x [B,1024,1] -> transpose -> MOMENT embedding [B,D] -> 2-class semantic head
 
 每一项都必须在同一完整 Setting2 实验协议下与前一阶段比较。原型数量、匹配规则、损失公式和 MOMENT 是否部分解冻仍是后续待确定的算法决策，不在基础联邦代码阶段自行假定。
 
-## 7. 目录与配置
+## 8. 目录与配置
 
 ```text
 FedCoSP/
@@ -185,6 +228,8 @@ FedCoSP/
 ├── exp/
 ├── federated/
 ├── configs/fedcosp/
+│   ├── rotatebearing_setting2.json       # 正式实验配置
+│   └── server_validation_setting1.json   # 服务器一轮一 epoch 验证配置
 ├── tests/
 └── outputs/                         # 日志、checkpoint、实验结果；不纳入迁移源
 ```
@@ -204,10 +249,14 @@ FedCoSP/
 
 其中 `rounds` 和 `local_epochs` 必须由正式实验计划填入具体值，不能把示例中的零当作默认值。
 
-## 8. 构建日志要求
+## 9. 构建日志要求
 
 `BUILD_LOG.md` 是实施过程的唯一构建记录。每条记录包含：日期、阶段、变更文件、来源或输入、验证方式、结果、未解决问题和下一步。代码实施人员在每次提交前追加一行或一个小节；只追加，不改写既有事实记录。
 
-## 9. 当前边界
+服务器验证记录还必须包含：本地与服务器 Git commit、服务器项目目录、数据 setting、全局轮次、本地 epoch、参与客户端数、执行命令、GPU/torch/CUDA 信息、退出码、checkpoint 路径，以及成功或失败的完整结论。失败记录必须保留 traceback；修复提交须引用它所修复的失败记录。
 
-本轮只完成方案与日志更新。下一步在方案确认后，由实施人员执行第一步代码迁移，并先写入迁移清单和对应日志；在此之前不复制、不安装 MOMENT、不下载权重、不更改数据文件。
+## 10. 当前边界
+
+第一步迁移已完成并有 `MIGRATION_MANIFEST.json` 记录。迁移的分类闭包可用，但原样保留的 `run.py` 仍因未迁移的非分类 `exp_*` 模块不能直接运行；后续联邦入口以新增的 `run_federated.py` 为准，不依赖该入口。
+
+下一步是第二步联邦数据读取。每次后续代码提交都须先走本地—Git—服务器的三步流程；当前不连接服务器、不安装 MOMENT、不下载权重、不更改数据文件。
