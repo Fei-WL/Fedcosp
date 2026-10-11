@@ -19,7 +19,8 @@
 | 2026-10-11 | 第三步服务器验证 | A6000 跑方案 §3 步骤 3 的门槛：`run_federated.py --config configs/fedcosp/server_validation_setting1.json`，完整 Setting1、5 客户端、1 个全局轮次、每客户端 1 个本地 epoch、全参与。 | 提交 `f53e956`、服务器 `/home/fwl/Project/fedcosp`、数据 `/home/fwl/Project/dataset/RotateBearing/00Base/Setting1` | 退出码 0，无 traceback，5/5 客户端完成本地训练与聚合（58,907 个训练样本），4 个产物写出；另跑 `tests/verify_phase3_federated.py` 36/36 通过。 | 完成 | 第三步代码门槛通过；下一步接入 MOMENT-1-base 与正式实验协议。 |
 | 2026-10-11 | 自检脚本修正 | `tests/verify_phase3_federated.py` 的临时产物目录改为显式建在 `outputs/` 下：A6000 因 `/tmp` 写满，Python 临时目录会退回当前工作目录，原写法会把临时目录建到仓库根目录。 | A6000 上自检输出里的 `fedcosp_phase3_*` 路径 | 本次未留残留（`finally` 已清理，服务器工作区干净）；修正后不再有落进仓库根目录的可能。 | 完成 | 随下一次提交同步。 |
 | 2026-10-11 | 代码清理 | 按确认结论删除 Graphformer 家族共 27 个文件（14 个模型 + 13 个图相关 layer），同步 `exp/exp_basic.py` 的 import 与 model_dict；从零训练对照由 GraphformerTFCE 改为 Transformer，方案与 MOMENT 决策文档同步改；`MIGRATION_MANIFEST.json` 新增 `removals` 段，`exp_basic.py` 记入 `deviations`。 | 用户确认：Graphformer 特有内容全部删除，时序基础编码保留 | 本地：第一阶段 67/67 个仍存在的迁移文件字节一致（27 个按 removals 删除）、导入 68/70（2 个已知缺口）、`import run` 成功、5 个保留模型 `[8,1024,1]`→`[8,2]`；第二阶段 PASS；第三阶段 37/37 PASS。 | 完成 | 推送后在 A6000 复跑三轮验收，并接入 MOMENT。 |
-| 2026-10-11 | MOMENT 接入 | 新增 `models/moment_wrapper.py`（embedding 模式 + 冻结骨干 + 线性头，协议与已迁移模型一致）；`federated/model_io.py` 增加 `MODEL_MODULE_ALIASES` 与 `moment_model_path`；`.gitignore` 增加 `pretrained/` 与 `*.bin`；正式配置写入权重路径与 revision。 | A6000 上 `~/Project/fedpaad/models/MOMENT-1-base`（866M：config.json / model.safetensors / pytorch_model.bin），HF 缓存 `refs/main` = `5e44b0ea26376a176360f87831124e018f876d96` | 本地只验证了模块可导入（未装 momentfm 时不报错）；真实前向自检待服务器执行。 | 进行中 | 在 A6000 上把权重复制到 `pretrained/`，给 qwen35 环境补齐依赖，做前向与一轮联邦自检。 |
+| 2026-10-11 | MOMENT 接入 | 新增 `models/moment_wrapper.py`（embedding 模式 + 冻结骨干 + 线性头，协议与已迁移模型一致）；`federated/model_io.py` 增加 `MODEL_MODULE_ALIASES` 与 `moment_model_path`；`.gitignore` 增加 `pretrained/` 与 `*.bin`；正式配置写入权重路径与 revision。 | A6000 上 `~/Project/fedpaad/models/MOMENT-1-base`（866M：config.json / model.safetensors / pytorch_model.bin），HF 缓存 `refs/main` = `5e44b0ea26376a176360f87831124e018f876d96` | 本地只验证了模块可导入（未装 momentfm 时不报错）；真实前向自检待服务器执行。 | 完成 | 见下一条记录。 |
+| 2026-10-11 | MOMENT 服务器验证 | 权重复制到项目内 `pretrained/MOMENT-1-base`；qwen35 环境补齐 einops / reformer-pytorch / sktime / patool / scikit-learn / scipy / matplotlib；`tests/verify_moment_backbone.py` 自检 13/13 通过；三轮验收在 qwen35 下复跑全部 PASS；方案 §3 门槛用新对照模型 Transformer 重跑，退出码 0。 | 提交 `ae6fe9a`、服务器 `/home/fwl/Project/fedcosp` | 自检发现并修掉一个真问题：MOMENT 的 `position_embedding.pe` 是冻结浮点 buffer，原聚合规则会把 3.8M 参数每轮送进通信；改为只收 BatchNorm 统计量后，共享状态只剩线性头 1,538 个参数。 | 完成 | 填正式实验的 rounds/local_epochs，跑 MOMENT 与 Transformer 的对照。 |
 
 ## 第一步迁移记录（2026-10-10）
 
@@ -382,6 +383,51 @@ export TMPDIR=/home/fwl/tmp
 | 第一阶段 | VERDICT: PASS——67/67 个仍存在的迁移文件字节一致，27 个按 `removals` 确认已删除，导入 68/70（2 个已知缺口），分类入口闭包全通，`import run` 成功，5 个保留模型 `[8,1024,1]`→`[8,2]` |
 | 第二阶段 | VERDICT: PASS（Setting2 全量只读遍历，数据未改动） |
 | 第三阶段 | 37/37 通过——tuple 输出适配改用桩模型验证，不再依赖已删除的 GraphformerTFCE |
+
+## MOMENT 骨干接入记录（2026-10-11）
+
+### 权重与位置
+
+| 项 | 值 |
+| --- | --- |
+| 项目内权重目录 | `/home/fwl/Project/fedcosp/pretrained/MOMENT-1-base`（config.json、model.safetensors、README.md） |
+| 来源 | A6000 上既有的 `~/Project/fedpaad/models/MOMENT-1-base`（同一份下载，服务器本地 `cp`，未走网络） |
+| `model.safetensors` SHA-256 | `1a436826ffe618273ec62b9656dc4cab8edc470364f104e90542a4ebc14fb825` |
+| 钉住的 revision | `5e44b0ea26376a176360f87831124e018f876d96`（HF 缓存 `refs/main`） |
+| 未复制 | `pytorch_model.bin`（与 safetensors 等价的 454M 冗余文件） |
+| Git 同步 | `pretrained/`、`*.safetensors`、`*.bin` 都在 `.gitignore` 里，权重不进仓库；仓库里只有代码与配置 |
+
+### 运行环境变更
+
+MOMENT 需要 `momentfm`，而项目原来的 conda `torch` 环境是 Python 3.7.12 / torch 1.13.1，装不了。经确认改用 A6000 上已有的 conda env **`qwen35`** 作为项目运行环境：Python 3.10.20、torch 2.3.1+cu121、transformers 4.33.3、momentfm 0.1.4。为跑通全部验收脚本，在该环境补装（约束文件钉住 torch/numpy/pandas，未改动已装版本）：
+
+```text
+einops 0.8.2、reformer-pytorch 1.4.4、sktime 1.2.0、patool 4.0.1、
+scikit-learn 1.7.2、scipy 1.15.3、matplotlib 3.10.9（及其依赖）
+```
+
+后续服务器上所有命令统一用 `~/miniconda3/envs/qwen35/bin/python`。
+
+### 接入方式
+
+`models/moment_wrapper.py` 以 `MOMENTPipeline.from_pretrained(path, model_kwargs={"task_name": "embedding", "seq_len": 1024})` 加载本地权重，冻结全部骨干参数，接一个 `nn.Linear(768, num_class)`；`forward(x_enc, x_mark_enc, x_dec, x_mark_dec)` 先把 `[B, L, C]` 转成 `[B, C, L]`，返回 `logits: [B, K]`，与已迁移模型协议一致，因此 `federated/model_io.forward_classification` 不需要任何特判。`momentfm` 只在 `__init__` 里导入，没装该包的环境仍可 import 本模块。
+
+### 自检发现并修掉的问题
+
+`tests/verify_moment_backbone.py` 第一次运行报出 **共享状态里混进了骨干的 `patch_embedding.position_embedding.pe`**：它是冻结的浮点 buffer，而 `get_trainable_state` 原来的规则是“所有浮点 buffer 都聚合”，于是每轮会白白通信约 384 万个参数，与 `MOMENT_BACKBONE_DECISION.md` 的“服务器只聚合共享头”相矛盾。
+
+已改为只聚合 `running_mean` / `running_var` 这两类 BatchNorm 统计量。修正后：MOMENT 的共享状态只剩 `head.weight` / `head.bias` 共 1,538 个参数；`CNNLSTM`（4 个 BN 统计量）与 `WDCNN`（6 个）仍照常聚合，行为不变。
+
+### 服务器验收结果（qwen35 环境，提交 `ae6fe9a`）
+
+| 项 | 结果 |
+| --- | --- |
+| `tests/verify_moment_backbone.py` | 13/13 通过，退出码 0：骨干 113 个张量 / 109.6M 参数全部冻结；只有线性头可训练；`[4,1024,1]`→`[4,2]`；共享状态只含 `head.*`；一轮最小联邦（2 客户端、限 2 个 batch）跑通，checkpoint 只含 `head.bias` / `head.weight` |
+| `tests/verify_phase1_migration.py --source-repo …` | VERDICT: PASS，退出码 0（删除 27 个文件后重新核对） |
+| `tests/verify_phase3_federated.py --device auto` | 37/37 通过，退出码 0 |
+| 方案 §3 门槛（`server_validation_setting1.json`） | 退出码 0，5/5 客户端，58,907 个训练样本，306.10s，4 个产物写出 |
+
+§3 门槛这一轮的模型由 GraphformerTFCE 换成 Transformer，因此上面这条**取代**了此前那次 GraphformerTFCE 的门槛记录；两次都只是代码门槛。本轮 VAL 客户端宏平均 macro-F1 = 0.5737，TEST 客户端宏平均 macro-F1 = 0.5746、balanced accuracy = 0.5725、fault F1 = 0.8578、AUC = 0.6094，最差客户端 Client4（0.3365）。这些数字同样**不得进入实验结果、消融表或模型选择**（单轮单 epoch，且 Setting1 的 5 个客户端跨数据源差异极大，Client3/4/5 基本没学到 normal 类）。
 
 ## 记录规则
 
