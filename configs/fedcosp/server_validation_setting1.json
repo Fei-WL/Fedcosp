@@ -1,6 +1,6 @@
 {
   "_comment": "服务器一轮一 epoch 验证配置（IMPLEMENTATION_PLAN.md §3 步骤 3）。只用于代码门槛验证，不产生实验结果。",
-  "_scope": "相对正式配置只改动：数据集路径与 Setting1、model（验证用从零训练的 GraphformerTFCE）、federated.rounds/local_epochs/participation、output_dir。正式 Setting2 的轮数、epoch、随机种子和结果配置不受本文件影响。",
+  "_scope": "相对正式配置只改动：数据集路径与 Setting1、model（验证用从零训练的 Transformer）、federated.rounds/local_epochs/participation、output_dir。正式 Setting2 的轮数、epoch、随机种子和结果配置不受本文件影响。",
   "dataset": {
     "root": "/home/fwl/Project/dataset/RotateBearing",
     "base_dir": "00Base",

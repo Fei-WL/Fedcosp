@@ -601,6 +601,14 @@ bash scripts/federated/02_fedavg_moment.sh 2
 
 方案 §8 的目录树已补上 `scripts/federated/`。
 
+### 脚本验证（A6000，提交 `ea2e5cf`）
+
+- `bash -n` 语法检查：5 个脚本全部通过；
+- 冒烟 1：`bash scripts/federated/00_server_validation.sh 2 --clients Client1,Client2 --local-max-batches 2` → 退出码 0，5 个产物写出；
+- 冒烟 2（确认脚本变量真的传到了训练里）：`… --clients Client1 --local-max-batches 1 --d-model 64 --n-heads 4 --learning-rate 0.002 --seed 999` → 运行日志显示 `seed: 999`、`模型参数覆盖: {'d_model': 64, 'n_heads': 4}`、`model_name: Transformer`，与脚本顶部变量一致。
+
+顺带修掉一处文档残留：`server_validation_setting1.json` 的 `_scope` 还写着"验证用从零训练的 GraphformerTFCE"，已改为 Transformer。
+
 ## 记录规则
 
 - 迁移记录必须给出来源提交、来源相对路径、目标相对路径和文件校验值。
