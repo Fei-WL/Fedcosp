@@ -170,6 +170,55 @@ current   : 14,471 字节，sha256 fda45981…455e，blob 00708b9b…adae
 - `python tests/verify_phase1_migration.py --device cpu` → VERDICT: PASS，其中迁移清单可追溯（94/94，含 1 个已记录偏离）、分类入口闭包、分类输入协议三项均 PASS。
 - 6 个非分类 `exp_*` 模块仍未迁移；3 个启动即失败的模块缺口（`models.Roformer`、`layers.DAGCN`、`utils.ADFtest`）不受影响。
 
+## 第二步服务器验证记录（2026-10-11）
+
+按方案 §3 三步流程执行。第二阶段只做数据读取，**不涉及联邦轮次、参与客户端训练和 checkpoint**；因此使用完整 Setting1 与完整 Setting2 的全部样本做只读遍历，而不是“一轮一 epoch”的训练门槛。
+
+### Git 一致性
+
+- 本地提交：`1151e07408dcc949adef5957924127212db9580b`（`feat: 第二阶段联邦数据读取 + run.py 分类化补完`），父提交 `26c9122`。
+- 服务器项目目录：`/home/fwl/Project/fedcosp`。拉取前工作区干净，`git pull --ff-only origin master` 为快进（`26c9122..1151e07`），拉取后 `git rev-parse HEAD` = `1151e07408dcc949adef5957924127212db9580b`，与本地一致。
+
+### 环境
+
+- 解释器：`/home/fwl/miniconda3/envs/torch/bin/python`（Python 3.7.12），torch 1.13.1+cu116。
+- 本轮验证是纯数据读取，不使用 GPU；验证前后 `nvidia-smi` 记录：gpu0/gpu1 各占用 44.9 GiB（vLLM），gpu2 空闲，gpu3 由占用 40 GiB 变为空闲。
+- 未安装任何依赖、未改动环境。
+
+### 执行命令与结果
+
+```text
+~/miniconda3/envs/torch/bin/python tests/verify_phase2_data.py --config configs/fedcosp/rotatebearing_setting2.json
+~/miniconda3/envs/torch/bin/python tests/verify_phase2_data.py --config configs/fedcosp/server_validation_setting1.json
+```
+
+两次均**退出码 0，VERDICT: PASS**。
+
+| 项目 | Setting2 | Setting1 |
+| --- | --- | --- |
+| 客户端数 | 14 | 5 |
+| TRAIN / VAL / TEST 样本 | 35,760 / 10,063 / 4,881 | 58,907 / 16,662 / 8,209 |
+| TRAIN normal / fault | 7,402 / 28,358 | 12,074 / 46,833 |
+| 与审计文档比对 | 全部一致 | 客户端数与三个 split 一致 |
+| 数据目录只读确认 | 140 个文件，变化 0 | 50 个文件，变化 0 |
+
+- 标签映射版本：`normal_fault@v1`（本地标签沿用各客户端 `desc.json` 的 `class_names`，`normal_local_index = 0`）。
+- 逐客户端全量遍历 TRAIN/VAL/TEST：`semantic_y == (local_y != 0)` 全部成立，`padding_mask` 形状与取值正确，VAL/TEST 连续两次遍历标签序列完全相同，`dataset.label_counts()` 与遍历计数一致。
+- 数据根目录：`/home/fwl/Project/dataset/RotateBearing`，Setting 目录 `00Base/Setting1`、`00Base/Setting2`；全程只读，未修改任何数据文件。
+
+### 同一提交下的第一阶段回归
+
+`~/miniconda3/envs/torch/bin/python tests/verify_phase1_migration.py --source-repo /home/fwl/Project/time-series-lib` → 退出码 0，VERDICT: PASS；`import run` 显示为成功，迁移清单 94/94（含 `run.py` 的 1 处已记录偏离），来源提交比对仍为 94/94。
+
+### 结论
+
+第二阶段的接口与数据约定在真实数据上通过：14 + 5 个客户端都能建出独立的 TRAIN/VAL/TEST DataLoader，标签映射、batch 契约、固定顺序与只读要求全部满足。本轮为代码门槛验证，不使用模型、不训练，不能进入实验结果、消融表或模型选择。
+
+### 未解决问题
+
+1. 服务器根分区 `/dev/nvme1n1p2` 仍 100% 占用（见上）。
+2. `dataset.root` 与机器绑定，本地复跑必须用 `--root` 或 `FEDCOSP_DATA_ROOT` 覆盖。
+
 ## 记录规则
 
 - 迁移记录必须给出来源提交、来源相对路径、目标相对路径和文件校验值。
