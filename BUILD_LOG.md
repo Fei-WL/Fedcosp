@@ -483,6 +483,17 @@ FedProx 的近端项也只在有共享状态时计算。
 
 本地三个阶段脚本全部退出码 0：阶段一 PASS、阶段二 PASS、阶段三 43/43 PASS。
 
+### 服务器复验（提交 `98ebc6a`，qwen35 环境）
+
+| 项 | 结果 |
+| --- | --- |
+| `tests/verify_phase1_migration.py` | VERDICT: PASS，退出码 0 |
+| `tests/verify_phase3_federated.py` | 43/43 通过，退出码 0 |
+| `tests/verify_moment_backbone.py` | 13/13 通过，退出码 0 |
+| 方案 §3 门槛（Transformer，完整 Setting1） | 退出码 0，5/5 客户端，58,907 样本，305.95s，5 个产物写出 |
+
+门槛日志第一次正确显示各客户端自己的值：`Client1=0.8163, Client2=0.8051, Client3=0.4397, Client4=0.3274, Client5=0.4403`（修复前这五个位置都是同一个聚合值 0.5737），与 TEST 的强弱分布一致。这轮 VAL 宏平均 0.5658、TEST 宏平均 0.5658、balanced accuracy 0.5637、fault F1 0.8585、AUC 0.6097，仍然是**单轮单 epoch 的门槛数据，不得作为实验结果**。
+
 ## 记录规则
 
 - 迁移记录必须给出来源提交、来源相对路径、目标相对路径和文件校验值。
