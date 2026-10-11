@@ -21,6 +21,7 @@
 | 2026-10-11 | 代码清理 | 按确认结论删除 Graphformer 家族共 27 个文件（14 个模型 + 13 个图相关 layer），同步 `exp/exp_basic.py` 的 import 与 model_dict；从零训练对照由 GraphformerTFCE 改为 Transformer，方案与 MOMENT 决策文档同步改；`MIGRATION_MANIFEST.json` 新增 `removals` 段，`exp_basic.py` 记入 `deviations`。 | 用户确认：Graphformer 特有内容全部删除，时序基础编码保留 | 本地：第一阶段 67/67 个仍存在的迁移文件字节一致（27 个按 removals 删除）、导入 68/70（2 个已知缺口）、`import run` 成功、5 个保留模型 `[8,1024,1]`→`[8,2]`；第二阶段 PASS；第三阶段 37/37 PASS。 | 完成 | 推送后在 A6000 复跑三轮验收，并接入 MOMENT。 |
 | 2026-10-11 | MOMENT 接入 | 新增 `models/moment_wrapper.py`（embedding 模式 + 冻结骨干 + 线性头，协议与已迁移模型一致）；`federated/model_io.py` 增加 `MODEL_MODULE_ALIASES` 与 `moment_model_path`；`.gitignore` 增加 `pretrained/` 与 `*.bin`；正式配置写入权重路径与 revision。 | A6000 上 `~/Project/fedpaad/models/MOMENT-1-base`（866M：config.json / model.safetensors / pytorch_model.bin），HF 缓存 `refs/main` = `5e44b0ea26376a176360f87831124e018f876d96` | 本地只验证了模块可导入（未装 momentfm 时不报错）；真实前向自检待服务器执行。 | 完成 | 见下一条记录。 |
 | 2026-10-11 | MOMENT 服务器验证 | 权重复制到项目内 `pretrained/MOMENT-1-base`；qwen35 环境补齐 einops / reformer-pytorch / sktime / patool / scikit-learn / scipy / matplotlib；`tests/verify_moment_backbone.py` 自检 13/13 通过；三轮验收在 qwen35 下复跑全部 PASS；方案 §3 门槛用新对照模型 Transformer 重跑，退出码 0。 | 提交 `ae6fe9a`、服务器 `/home/fwl/Project/fedcosp` | 自检发现并修掉一个真问题：MOMENT 的 `position_embedding.pe` 是冻结浮点 buffer，原聚合规则会把 3.8M 参数每轮送进通信；改为只收 BatchNorm 统计量后，共享状态只剩线性头 1,538 个参数。 | 完成 | 填正式实验的 rounds/local_epochs，跑 MOMENT 与 Transformer 的对照。 |
+| 2026-10-11 | 缺陷修复 | 修三个问题：`local_only` 每轮被重新拉回初始共享状态；每轮日志把聚合值当成每个客户端自己的 macro-F1；选择指标为 NaN 时会被选为最佳且之后无法更新。另补每客户端 VAL 指标与 `config_effective.json` 落盘，删掉两处死代码。 | 代码复查 + 固定种子探针 | `local_only` 探针：修复前固定种子下 3 轮的 train_loss 与 VAL 完全相同（0.6536935270 / 0.4392333688），修复后 0.6537→0.5825→0.5318、VAL 0.439→0.588→0.662；第三阶段自检新增 6 项回归共 43/43 通过；三个阶段脚本本地退出码全 0。 | 完成 | 推送后在 A6000 复跑三个阶段验收与 §3 门槛。 |
 
 ## 第一步迁移记录（2026-10-10）
 
@@ -428,6 +429,59 @@ scikit-learn 1.7.2、scipy 1.15.3、matplotlib 3.10.9（及其依赖）
 | 方案 §3 门槛（`server_validation_setting1.json`） | 退出码 0，5/5 客户端，58,907 个训练样本，306.10s，4 个产物写出 |
 
 §3 门槛这一轮的模型由 GraphformerTFCE 换成 Transformer，因此上面这条**取代**了此前那次 GraphformerTFCE 的门槛记录；两次都只是代码门槛。本轮 VAL 客户端宏平均 macro-F1 = 0.5737，TEST 客户端宏平均 macro-F1 = 0.5746、balanced accuracy = 0.5725、fault F1 = 0.8578、AUC = 0.6094，最差客户端 Client4（0.3365）。这些数字同样**不得进入实验结果、消融表或模型选择**（单轮单 epoch，且 Setting1 的 5 个客户端跨数据源差异极大，Client3/4/5 基本没学到 normal 类）。
+
+## 缺陷修复记录（2026-10-11）
+
+### 问题 1：`local_only` 每轮都被拉回初始状态（严重）
+
+`FederatedServer.run_round` 无条件把 `self.global_state` 传给 `train_round`，而 `train_round` 开头就
+`load_trainable_state` 把共享状态写回模型。对 `fedavg` 这是对的，对 `local_only` 就等于**每轮都从初始
+权重重新开始**：方案 §6 的第 1 条基线（每客户端 local-only）在 `rounds > 1` 时实际只训练了一轮。
+
+证据（把每轮种子固定，排除抽样差异）：
+
+```text
+修复前  round 0  train_loss=0.6536935270  val=0.4392333688
+        round 1  train_loss=0.6536935270  val=0.4392333688
+        round 2  train_loss=0.6536935270  val=0.4392333688   ← 三轮完全相同
+修复后  round 0  train_loss=0.6536935270  val=0.4392333688
+        round 1  train_loss=0.5825439592  val=0.5879578036
+        round 2  train_loss=0.5318399618  val=0.6623051899   ← 正常累积
+```
+
+修法：`train_round(shared_state, round_idx)` 约定 ``shared_state=None`` 表示“保持当前权重继续训练”；
+`run_round` 只对 `fedavg` / `fedprox` 下发全局状态，`local_only` 仅依赖 `__init__` 里那一次初始广播。
+FedProx 的近端项也只在有共享状态时计算。
+
+### 问题 2：每轮日志把聚合值当成各客户端自己的 macro-F1（报告错误）
+
+`server.py` 的每轮日志写的是 `summary["client_macro_f1"]`（跨客户端宏平均），却按客户端逐个打印，
+于是 5 个客户端显示同一个数字。§3 门槛日志里 “Client1=0.5737 … Client5=0.5737” 就是这么来的——
+那是宏平均，不是各客户端的值。已改为打印 `per_client[client_id]["macro_f1"]`。
+
+### 问题 3：NaN 选择指标会被选为“最佳”，并且之后永远无法更新
+
+`_is_better` 先判断 `reference is None`，再判断 NaN，导致第一轮拿到 NaN 时直接入选；其后的轮次
+`value > nan` 恒为假，最佳 checkpoint 就永远停在 NaN 上。已把 NaN 判断提到最前面。
+
+### 顺带修掉的两处
+
+- **每客户端 VAL 指标没有落盘**：`run_round` 把 `evaluate_clients("val")` 的逐客户端结果丢掉了，
+  记录里只有聚合值。现在 `rounds.json` 每轮带 `val_per_client`，`summary.json` 带
+  `val_per_client_at_best`（方案 §6 要求报告每客户端指标）。
+- **缺少生效配置**：新增 `config_effective.json`，写出含命令行覆盖的最终配置，便于复现；
+  `summary.json` 里不再重复整份配置。同时删掉两处死代码（`metrics.mean_metric`、
+  `federated_data.describe_clients`）。
+
+### 回归检查
+
+`tests/verify_phase3_federated.py` 新增 6 项回归（共 43 项）：
+
+- `fedavg` 每轮都重置为共享状态（收到 None 的轮次 = [False, False]）；
+- `local_only` 之后不再重置（[True, True]），且两轮之间参数偏移继续累积（>1.5 倍）；
+- NaN 不会入选、不会覆盖已有最佳，正常值可以入选。
+
+本地三个阶段脚本全部退出码 0：阶段一 PASS、阶段二 PASS、阶段三 43/43 PASS。
 
 ## 记录规则
 

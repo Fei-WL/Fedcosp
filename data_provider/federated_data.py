@@ -21,7 +21,6 @@ import json
 import os
 import re
 
-import numpy as np
 from torch.utils.data import DataLoader
 
 from data_provider.federated_dataset import (
@@ -148,29 +147,3 @@ def build_client_loaders(cfg, root=None, base_dir=None, setting=None, clients=No
                 collate_fn=federated_collate,
             )
     return loaders
-
-
-def describe_clients(cfg, root=None, base_dir=None, setting=None):
-    """只读描述：每个客户端的来源、类别名与三个 split 的样本数，供审计和日志使用。"""
-    setting_dir = resolve_setting_dir(cfg, root=root, base_dir=base_dir, setting=setting)
-    task = cfg.get("task", {})
-    normal_local_index = int(task.get("normal_local_index", 0))
-    rows = []
-    for name in list_clients(setting_dir):
-        client_dir = os.path.join(setting_dir, name)
-        desc, local_map, derived = client_label_maps(client_dir, normal_local_index,
-                                                     task.get("semantic_map"))
-        row = {
-            "client_id": name,
-            "client_dir": client_dir,
-            "name": desc.get("name"),
-            "source": desc.get("dataset"),
-            "class_names": [local_map[key] for key in sorted(local_map)],
-            "semantic_map": derived,
-            "split_mode": (desc.get("split") or {}).get("mode"),
-        }
-        for split in SPLITS:
-            path = os.path.join(client_dir, "%s_labels.npy" % split)
-            row[LOADER_KEYS[split]] = int(len(np.load(path))) if os.path.isfile(path) else None
-        rows.append(row)
-    return {"setting_dir": setting_dir, "clients": rows}

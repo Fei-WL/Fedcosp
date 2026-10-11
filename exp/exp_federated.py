@@ -129,6 +129,8 @@ def build_experiment(cfg, root=None, base_dir=None, setting=None, device_spec="a
         "participation": server.participation,
         "seed": cfg.get("seed"),
         "environment": environment_info(device),
+        # 生效配置（含命令行覆盖），由 run_federated 单独写成 config_effective.json
+        "effective_config": cfg,
     }
     return server, meta
 
@@ -154,11 +156,15 @@ def run_federated(cfg, root=None, base_dir=None, setting=None, device_spec="auto
         server.log("!! 配置里这些模型参数没有默认值，可能拼错：%s" % meta["unknown_model_params"])
 
     summary = server.fit()
-    summary["meta"] = meta
+    # summary.json 里不重复塞整份配置，配置单独写 config_effective.json
+    summary["meta"] = dict((key, value) for key, value in meta.items()
+                           if key != "effective_config")
     summary["elapsed_seconds"] = round(time.time() - started, 2)
 
     with open(os.path.join(directory, "summary.json"), "w", encoding="utf-8") as handle:
         json.dump(summary, handle, ensure_ascii=False, indent=2)
+    with open(os.path.join(directory, "config_effective.json"), "w", encoding="utf-8") as handle:
+        json.dump(meta.get("effective_config", {}), handle, ensure_ascii=False, indent=2)
     server.save_history(os.path.join(directory, "rounds.json"))
     checkpoint = server.save_checkpoint(os.path.join(directory, "best.pt"),
                                         extra={"setting": meta["setting"],

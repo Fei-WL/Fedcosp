@@ -209,9 +209,69 @@ def check_participation():
     record("不同轮会重新抽样", len(set(draws)) > 1, "5 轮抽到 %d 种组合" % len(set(draws)))
 
 
-# ------------------------------------------------------------- 7. 端到端
+class _StubClient(object):
+    """只实现 FederatedServer 需要的方法，用来观察共享状态下发的时机。"""
+
+    def __init__(self, model):
+        self.model = model
+        self.received_none = []
+
+    def train_round(self, shared_state, round_idx):
+        self.received_none.append(shared_state is None)
+        with torch.no_grad():
+            for parameter in self.model.parameters():
+                parameter.add_(0.01)
+        return {"client_id": "stub", "round": round_idx, "num_examples": 10,
+                "trained_samples": 10, "train_loss": 0.5,
+                "state": get_trainable_state(self.model)}
+
+    def evaluate(self, split):
+        return {"client_id": "stub", "split": split, "metrics": {
+            "samples": 10, "normal_support": 5, "fault_support": 5, "accuracy": 0.5,
+            "macro_f1": 0.5, "balanced_accuracy": 0.5, "fault_f1": 0.5,
+            "fault_precision": 0.5, "fault_recall": 0.5, "roc_auc": 0.5, "loss": 0.5}}
+
+
+def _stub_server(algorithm, model=None):
+    model = model or tiny_model()
+    stub = _StubClient(model)
+    cfg = {"federated": {"algorithm": algorithm, "rounds": 2, "participation": 1.0}, "seed": 1}
+    return FederatedServer(model, {"Client1": stub}, cfg), stub
+
+
+# ------------------------------------------------ 7. 算法与共享状态下发
+def check_state_flow():
+    print("\n7. 算法与共享状态下发")
+    # 初始共享状态在 FederatedServer.__init__ 里已经广播过一次：
+    # * fedavg / fedprox 每轮都重新下发全局状态（会覆盖上一轮结果）；
+    # * local_only 之后不再下发，各客户端必须接着自己的权重继续训练，
+    #   否则每轮都会被打回初始状态，本地基线退化成“只跑了一轮”。
+    for algorithm, expected in (("fedavg", [False, False]), ("local_only", [True, True])):
+        server, stub = _stub_server(algorithm)
+        server.run_round(0)
+        server.run_round(1)
+        record("%s 每轮是否重置为共享状态" % algorithm, stub.received_none == expected,
+               "收到 None 的轮次 = %s（期望 %s）" % (stub.received_none, expected))
+
+    # local_only 的权重必须在两轮之间持续累积（桩客户端每轮给参数加 0.01）
+    server, stub = _stub_server("local_only")
+    initial = get_trainable_state(stub.model)
+    server.run_round(0)
+    after_first = state_distance(initial, get_trainable_state(stub.model))
+    server.run_round(1)
+    after_second = state_distance(initial, get_trainable_state(stub.model))
+    record("local_only 的偏移在两轮间继续累积", after_second > after_first * 1.5,
+           "第一轮后 %.4f → 第二轮后 %.4f" % (after_first, after_second))
+
+    server, _stub = _stub_server("fedavg")
+    record("NaN 指标不会被选为最佳", not server._is_better(float("nan"), None))
+    record("NaN 不会覆盖已有最佳", not server._is_better(float("nan"), 0.5))
+    record("正常指标可以入选", bool(server._is_better(0.5, None)))
+
+
+# ------------------------------------------------------------- 8. 端到端
 def check_end_to_end(cfg, root, base_dir, setting, device, workdir):
-    print("\n7. 端到端（单客户端子集 + 限批次，仅代码门槛）")
+    print("\n8. 端到端（单客户端子集 + 限批次，仅代码门槛）")
     overrides = {
         "federated": {"rounds": 1, "local_epochs": 1, "participation": 1.0,
                       "local_max_batches": 2},
@@ -224,7 +284,8 @@ def check_end_to_end(cfg, root, base_dir, setting, device, workdir):
                                   output_dir=workdir)
 
     files = dict((name, os.path.join(workdir, name))
-                 for name in ("summary.json", "rounds.json", "run.log", "best.pt"))
+                 for name in ("summary.json", "rounds.json", "run.log", "best.pt",
+                              "config_effective.json"))
     record("产物齐全", all(os.path.exists(path) for path in files.values()),
            ", ".join("%s=%s" % (name, os.path.exists(path)) for name, path in files.items()))
 
@@ -281,6 +342,7 @@ def main():
     check_fedprox()
     check_metrics()
     check_participation()
+    check_state_flow()
 
     if not args.skip_end_to_end:
         # 显式建在 outputs/ 下：某些机器（例如 /tmp 写满的 A6000）Python 的临时目录会退回

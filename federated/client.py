@@ -78,9 +78,14 @@ class FederatedClient(object):
         raise ValueError("不支持的优化器：%s" % self.optimizer_name)
 
     def train_round(self, shared_state, round_idx):
-        """本地训练一轮，返回 ``{client_id, num_examples, state, train_loss, ...}``。"""
+        """本地训练一轮，返回 ``{client_id, num_examples, state, train_loss, ...}``。
+
+        ``shared_state`` 为 ``None`` 表示**不重置**权重、接着自己上一轮的结果继续训练
+        （``local_only`` 的第 2 轮起）；否则先把共享状态写回模型再训练。
+        """
         self._seed_local(round_idx)
-        load_trainable_state(self.model, shared_state)
+        if shared_state is not None:
+            load_trainable_state(self.model, shared_state)
         self.model.train()
         optimizer = self._make_optimizer()
 
@@ -100,9 +105,10 @@ class FederatedClient(object):
                 logits = forward_classification(self.model, x, padding_mask)
                 loss = self.criterion(logits, target)
 
-                penalty = fedprox_penalty(self.model, shared_state, self.prox_mu)
-                if penalty is not None:
-                    loss = loss + penalty
+                if shared_state is not None:
+                    penalty = fedprox_penalty(self.model, shared_state, self.prox_mu)
+                    if penalty is not None:
+                        loss = loss + penalty
 
                 loss.backward()
                 optimizer.step()

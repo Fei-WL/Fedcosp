@@ -110,7 +110,7 @@ def main():
     directory = args.output_dir or cfg.get("output_dir") or os.path.join("outputs", "federated")
     print("")
     print("产物 : %s" % os.path.abspath(directory))
-    for name in ("summary.json", "rounds.json", "run.log", "best.pt"):
+    for name in ("summary.json", "rounds.json", "run.log", "best.pt", "config_effective.json"):
         path = os.path.join(directory, name)
         print("       %-13s %s" % (name, "已写出" if os.path.exists(path) else "缺失"))
     print("git  : %s" % meta["environment"].get("git_commit"))

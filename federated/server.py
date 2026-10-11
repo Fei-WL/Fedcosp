@@ -85,10 +85,12 @@ class FederatedServer(object):
         return per_client, aggregate_client_metrics(per_client)
 
     def _is_better(self, value, reference):
+        """NaN 永不入选：否则第一轮一旦拿到 NaN，后面所有轮次都会因为
+        ``value > nan`` 恒为假而永远选不出最佳 checkpoint。"""
+        if isinstance(value, float) and value != value:
+            return False
         if reference is None:
             return True
-        if isinstance(value, float) and value != value:      # nan 永不入选
-            return False
         return value > reference if self.selection_greater_is_better else value < reference
 
     def _snapshot(self):
@@ -111,9 +113,12 @@ class FederatedServer(object):
     def run_round(self, round_idx):
         """跑一轮联邦训练并返回该轮的记录（可 JSON 序列化）。"""
         selected = self.participants(round_idx)
+        # 聚合类算法每轮都从全局状态起步；local_only 只有第 0 轮（__init__ 的广播）重置，
+        # 之后各客户端必须接着自己的权重继续训练，否则本地基线每轮都会被打回原点。
+        broadcast_state = self.global_state if self.algorithm in ("fedavg", "fedprox") else None
         results = []
         for client_id in selected:
-            result = self.clients[client_id].train_round(self.global_state, round_idx)
+            result = self.clients[client_id].train_round(broadcast_state, round_idx)
             results.append(result)
 
         trained_samples = sum(item["trained_samples"] for item in results)
@@ -127,7 +132,7 @@ class FederatedServer(object):
             self._broadcast(self.global_state)
         # local_only：不聚合，各客户端保留自己的参数
 
-        _per_client, summary = self.evaluate_clients("val")
+        per_client, summary = self.evaluate_clients("val")
         metric = summary.get(self.selection_metric)
         if metric is None:
             raise KeyError("VAL 汇总里没有选择指标 %r，可用键：%s"
@@ -145,6 +150,7 @@ class FederatedServer(object):
             "trained_samples": int(trained_samples),
             "train_loss": float(train_loss),
             "val": summary,
+            "val_per_client": per_client,
             "selection_metric": self.selection_metric,
             "selection_value": float(metric),
             "is_best": bool(improved),
@@ -154,9 +160,9 @@ class FederatedServer(object):
         self.log("[round %d] 参与者 %d/%d  训练样本 %d  train_loss %.4f  %s %.4f%s"
                  % (round_idx, len(selected), len(self.clients), trained_samples, train_loss,
                     self.selection_metric, metric, "  <- best" if improved else ""))
-        self.log("           客户端 macro-F1: %s"
-                 % ", ".join("%s=%.4f" % (cid, summary.get("client_macro_f1", float("nan")))
-                             for cid in sorted(self.clients)))
+        self.log("           各客户端 VAL macro-F1: %s"
+                 % ", ".join("%s=%.4f" % (client_id, per_client[client_id]["macro_f1"])
+                             for client_id in sorted(per_client)))
         return record
 
     def fit(self):
@@ -187,6 +193,7 @@ class FederatedServer(object):
             "val_scores": [{"round": item["round"],
                             "value": item["selection_value"],
                             "is_best": item["is_best"]} for item in self.history],
+            "val_per_client_at_best": self.history[self.best["round"]]["val_per_client"],
             "test_per_client": test_per_client,
             "test_summary": test_summary,
             "train_loss_per_round": [{"round": item["round"], "train_loss": item["train_loss"]}

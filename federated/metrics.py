@@ -64,15 +64,6 @@ def binary_metrics(labels, probabilities, threshold=0.5):
     return metrics
 
 
-def mean_metric(per_client, key):
-    """跨客户端等权平均；忽略 ``nan``，全部无定义时返回 ``nan``。"""
-    values = [entry[key] for entry in per_client.values()
-              if key in entry and not math.isnan(entry[key])]
-    if not values:
-        return float("nan")
-    return float(sum(values) / len(values))
-
-
 def aggregate_client_metrics(per_client):
     """把 ``{client_id: metrics}`` 汇总成客户端宏平均、最差客户端与标准差。"""
     if not per_client:
