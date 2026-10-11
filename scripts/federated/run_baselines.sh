@@ -22,15 +22,18 @@ cd "$(dirname "$0")/../.." || exit 1
 ROOT=$(pwd)
 
 # ------------------------------------------------------------------ 可调项
+# 每张卡 = 一个数据集 + 一个实验队列。队内串行，两张卡并行。
 GPU_A=${GPU_A:-2}
-GPU_B=${GPU_B:-3}
+GPU_A_SETTING=${GPU_A_SETTING:-Setting2}
+GPU_A_QUEUE=${GPU_A_QUEUE:-01_local_only}
 
-# 每张卡的实验队列（写脚本名前缀，不带 .sh）。
-# 想在同一张卡上接着跑更多实验，直接往数组里加，例如：
-#   GPU_A_QUEUE=(01_local_only 02_fedavg_moment 03_fedavg_transformer)
-# 想让两张卡各跑一遍全部实验（例如换种子），把两个队列写成一样即可。
-GPU_A_QUEUE=(${GPU_A_QUEUE:-01_local_only})
-GPU_B_QUEUE=(${GPU_B_QUEUE:-02_fedavg_moment})
+GPU_B=${GPU_B:-3}
+GPU_B_SETTING=${GPU_B_SETTING:-Setting1}
+GPU_B_QUEUE=${GPU_B_QUEUE:-01_local_only}
+
+# 队列里可以放多个实验，队内按顺序接着跑，例如：
+#   GPU_A_QUEUE="01_local_only 02_fedavg_moment"
+# 换种子用 SETTING/SEED 之类的外部变量，或直接改实验脚本顶部的变量。
 
 STOP_OCCUPIER=${STOP_OCCUPIER:-1}                     # 1=先停占卡程序
 OCCUPIER_CTL=${OCCUPIER_CTL:-$HOME/bytegpt_train/gpuctl.sh}
@@ -99,60 +102,62 @@ stop_occupier() {
 }
 
 run_one() {
-    local gpu=$1 name=$2
+    local gpu=$1 setting=$2 name=$3
     local script="scripts/federated/${name}.sh"
-    local log="${LOG_DIR}/${name}_gpu${gpu}.log"
-    local started ended
+    local log="${LOG_DIR}/${name}_${setting}_gpu${gpu}.log"
+    local started ended status out_dir
 
     if [ ! -f "$script" ]; then
         say "跳过：找不到 $script"
-        record_result "${name}|gpu${gpu}|MISSING|0|-"
+        record_result "${name}|${setting}|gpu${gpu}|MISSING|0|-"
         return 1
     fi
     if [ "$DRY_RUN" = "1" ]; then
-        say "[dry-run] bash $script $gpu   （日志将写到 $log）"
-        record_result "${name}|gpu${gpu}|DRYRUN|0|-"
+        say "[dry-run] SETTING=$setting bash $script $gpu   （日志将写到 $log）"
+        record_result "${name}|${setting}|gpu${gpu}|DRYRUN|0|-"
         return 0
     fi
     if ! wait_gpu_free "$gpu" "$MIN_FREE_MIB"; then
-        record_result "${name}|gpu${gpu}|NOGPU|0|-"
+        record_result "${name}|${setting}|gpu${gpu}|NOGPU|0|-"
         return 1
     fi
 
     started=$(date +%s)
-    say "开始 $name（GPU $gpu）→ 日志 $log"
+    say "开始 $name（$setting，GPU $gpu）→ 日志 $log"
 
     {
         echo "================================================================"
-        echo "[$(ts)] $name on GPU $gpu"
-        echo "command: bash $script $gpu"
+        echo "[$(ts)] $name on GPU $gpu, setting $setting"
+        echo "command: SETTING=$setting bash $script $gpu"
         echo "================================================================"
     } >> "$log"
 
-    bash "$script" "$gpu" >> "$log" 2>&1
-    local status=$?
+    SETTING="$setting" bash "$script" "$gpu" >> "$log" 2>&1
+    status=$?
     ended=$(date +%s)
 
-    local out_dir
     out_dir=$(grep -a '^产物 :' "$log" | tail -1 | sed 's/^产物 *: *//')
     if [ "$status" -eq 0 ]; then
-        say "完成 $name（GPU $gpu），耗时 $((ended - started))s"
-        record_result "${name}|gpu${gpu}|OK|$((ended - started))|${out_dir:-未知}"
+        say "完成 $name（$setting，GPU $gpu），耗时 $((ended - started))s"
+        record_result "${name}|${setting}|gpu${gpu}|OK|$((ended - started))|${out_dir:-未知}"
     else
-        say "失败 $name（GPU $gpu），退出码 $status，耗时 $((ended - started))s，详见 $log"
-        record_result "${name}|gpu${gpu}|FAIL:${status}|$((ended - started))|${out_dir:-未知}"
+        say "失败 $name（$setting，GPU $gpu），退出码 $status，耗时 $((ended - started))s，详见 $log"
+        record_result "${name}|${setting}|gpu${gpu}|FAIL:${status}|$((ended - started))|${out_dir:-未知}"
     fi
     return "$status"
 }
 
 run_queue() {
-    local gpu=$1; shift
-    local queue=("$@")
-    [ "${#queue[@]}" -eq 0 ] && { say "GPU $gpu 队列为空，跳过"; return 0; }
-    say "GPU $gpu 队列：${queue[*]}"
-    local failures=0
-    for name in "${queue[@]}"; do
-        run_one "$gpu" "$name" || failures=$((failures + 1))
+    local gpu=$1 setting=$2
+    shift 2
+    if [ "$#" -eq 0 ]; then
+        say "GPU $gpu（$setting）队列为空，跳过"
+        return 0
+    fi
+    say "GPU $gpu（$setting）队列：$*"
+    local failures=0 name
+    for name in "$@"; do
+        run_one "$gpu" "$setting" "$name" || failures=$((failures + 1))
     done
     return "$failures"
 }
@@ -167,9 +172,11 @@ echo "----------------------------------------------------------------"
 stop_occupier
 
 say "启动两条队列（并行，队内串行）"
-run_queue "$GPU_A" "${GPU_A_QUEUE[@]}" &
+# shellcheck disable=SC2086
+run_queue "$GPU_A" "$GPU_A_SETTING" $GPU_A_QUEUE &
 PID_A=$!
-run_queue "$GPU_B" "${GPU_B_QUEUE[@]}" &
+# shellcheck disable=SC2086
+run_queue "$GPU_B" "$GPU_B_SETTING" $GPU_B_QUEUE &
 PID_B=$!
 
 wait "$PID_A"; STATUS_A=$?
@@ -177,17 +184,17 @@ wait "$PID_B"; STATUS_B=$?
 
 echo ""
 echo "================ 汇总 ================"
-printf "%-22s %-6s %-10s %8s  %s\n" "实验" "GPU" "状态" "耗时(s)" "产物目录"
+printf "%-20s %-10s %-6s %-10s %9s  %s\n" "实验" "数据集" "GPU" "状态" "耗时(s)" "产物目录"
 if [ -s "$SUMMARY_FILE" ]; then
     # 队列是并行的，两个子 shell 写文件的先后不确定，排序后输出才是稳定顺序
-    sort "$SUMMARY_FILE" | while IFS='|' read -r name gpu status seconds out_dir; do
-        printf "%-22s %-6s %-10s %8s  %s\n" "$name" "$gpu" "$status" "$seconds" "$out_dir"
+    sort "$SUMMARY_FILE" | while IFS='|' read -r name setting gpu status seconds out_dir; do
+        printf "%-20s %-10s %-6s %-10s %9s  %s\n" "$name" "$setting" "$gpu" "$status" "$seconds" "$out_dir"
     done
 else
     echo "(没有记录到任何实验)"
 fi
 echo "====================================="
-say "队列退出状态：GPU $GPU_A=$STATUS_A，GPU $GPU_B=$STATUS_B"
+say "队列退出状态：GPU $GPU_A($GPU_A_SETTING)=$STATUS_A，GPU $GPU_B($GPU_B_SETTING)=$STATUS_B"
 say "汇总文件：$SUMMARY_FILE"
 
 if [ "$RESTART_OCCUPIER_AFTER" = "1" ] && [ "$DRY_RUN" != "1" ] && [ -x "$OCCUPIER_CTL" ]; then
