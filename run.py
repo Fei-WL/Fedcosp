@@ -210,10 +210,6 @@ if __name__ == '__main__':
         Exp = Exp_Anomaly_Detection
     elif args.task_name == 'classification':
         Exp = Exp_Classification
-    elif args.task_name == 'classification_cl':
-        Exp = Exp_Classification_Cl
-    elif args.task_name == 'classification_v2':
-        Exp = Exp_Classification_V2
     else:
         Exp = Exp_Long_Term_Forecast
 
