@@ -2,15 +2,20 @@
 
 聚合对象的定义（与 ``FederatedClient`` / ``FederatedServer`` 共用）：
 
-* **参与聚合**：``requires_grad`` 为真的参数，加上浮点 buffer（BatchNorm 的
-  ``running_mean`` / ``running_var``）。冻结的预训练骨干如果 ``requires_grad=False``，
-  就不会进入通信内容；
-* **不参与聚合**：整数 buffer（如 ``num_batches_tracked``），它是计数器而不是统计量。
+* **参与聚合**：``requires_grad`` 为真的参数，加上 BatchNorm 的 running 统计量
+  （``running_mean`` / ``running_var``，它们是 buffer 而不是参数）；
+* **不参与聚合**：其余 buffer。这里必须按名字精确挑选，不能“所有浮点 buffer 都要”：
+  MOMENT 的 ``patch_embedding.position_embedding.pe`` 就是一个冻结的浮点 buffer，
+  一旦被收进状态，每轮都会白白通信几百万个参数；
+* 冻结的骨干（``requires_grad=False``）不进入通信内容。
 
 所有状态在返回时都放到 CPU，避免把显存占用带进聚合过程。
 """
 
 import torch
+
+# 只有这两类 buffer 跟着参数一起聚合（BatchNorm 的滑动统计量）
+BUFFER_SUFFIXES = ("running_mean", "running_var")
 
 
 def get_trainable_state(model):
@@ -20,7 +25,7 @@ def get_trainable_state(model):
         if param.requires_grad:
             state[name] = param.detach().cpu().clone()
     for name, buffer in model.named_buffers():
-        if buffer.is_floating_point():
+        if name.endswith(BUFFER_SUFFIXES) and buffer.is_floating_point():
             state[name] = buffer.detach().cpu().clone()
     return state
 
