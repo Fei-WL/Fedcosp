@@ -72,17 +72,20 @@ def aggregate_client_metrics(per_client):
     summary = {"num_clients": len(per_client)}
     for key in METRIC_KEYS:
         suffix = SUMMARY_SUFFIX[key]
-        values = [entry[key] for entry in per_client.values()
-                  if key in entry and not math.isnan(entry[key])]
-        summary["client_macro_%s" % suffix] = (float(sum(values) / len(values)) if values
-                                               else float("nan"))
-        summary["client_std_%s" % suffix] = (float(np.std(values)) if values else float("nan"))
-        if values:
-            worst = min(per_client.items(),
-                        key=lambda item: item[1].get(key, float("inf")))
-            summary["worst_client_%s" % suffix] = worst[1][key]
-            summary["worst_client_id_%s" % suffix] = worst[0]
+        # 有效值集合只算一次：宏平均、标准差、最差客户端必须基于同一批客户端，
+        # 否则 NaN/缺失的客户端会以不可预期的方式参与 min()（NaN 比较恒为假）。
+        valid = [(client_id, entry[key]) for client_id, entry in per_client.items()
+                 if key in entry and not math.isnan(entry[key])]
+        if valid:
+            numbers = [value for _client_id, value in valid]
+            summary["client_macro_%s" % suffix] = float(sum(numbers) / len(numbers))
+            summary["client_std_%s" % suffix] = float(np.std(numbers))
+            worst_id, worst_value = min(valid, key=lambda item: item[1])
+            summary["worst_client_%s" % suffix] = float(worst_value)
+            summary["worst_client_id_%s" % suffix] = worst_id
         else:
+            summary["client_macro_%s" % suffix] = float("nan")
+            summary["client_std_%s" % suffix] = float("nan")
             summary["worst_client_%s" % suffix] = float("nan")
             summary["worst_client_id_%s" % suffix] = None
 

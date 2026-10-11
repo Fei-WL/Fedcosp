@@ -68,6 +68,44 @@ def tiny_model(name="CNNLSTM"):
     return model
 
 
+class _FakeDataset(object):
+    def __init__(self, size):
+        self.size = size
+
+    def __len__(self):
+        return self.size
+
+
+class _FakeLoader(object):
+    """只提供 FederatedClient 需要的最小接口：可迭代 + dataset 长度。"""
+
+    def __init__(self, batches, size):
+        self.batches = batches
+        self.dataset = _FakeDataset(size)
+
+    def __iter__(self):
+        return iter(self.batches)
+
+
+def _client_with_batches(model, algorithm, mu, steps=2):
+    """构造一个只用固定 batch 训练的客户端，用于比较不同算法下的更新结果。
+
+    至少要有 2 个 step：FedProx 的近端项在第一步恒为 0（此时权重就等于全局状态），
+    只有本地权重偏离之后才产生梯度。
+    """
+    x = torch.randn(4, 1024, 1)
+    local_y = torch.zeros(4, 1, dtype=torch.int64)
+    semantic_y = torch.tensor([[0], [1], [0], [1]], dtype=torch.int64)
+    batch = (x, local_y, semantic_y, torch.ones(4, 1024, dtype=torch.bool))
+    size = 4 * steps
+    loaders = dict((split, _FakeLoader([batch] * steps, size))
+                   for split in ("train", "val", "test"))
+    cfg = {"federated": {"algorithm": algorithm, "local_epochs": 1, "local_max_batches": 0,
+                         "fedprox_mu": mu, "optimizer": "sgd", "learning_rate": 0.1},
+           "seed": 1}
+    return FederatedClient("Client1", model, loaders, cfg, torch.device("cpu"))
+
+
 # --------------------------------------------------------------- 1. 接口
 def check_interfaces():
     print("\n1. 接口与签名")
@@ -79,7 +117,7 @@ def check_interfaces():
         (FederatedClient.__init__, ["self", "client_id", "model", "loaders", "cfg", "device"]),
         (FederatedClient.train_round, ["self", "shared_state", "round_idx"]),
         (FederatedClient.evaluate, ["self", "split"]),
-        (FederatedServer.__init__, ["self", "global_model", "clients", "cfg"]),
+        (FederatedServer.__init__, ["self", "initial_state", "clients", "cfg"]),
         (FederatedServer.run_round, ["self", "round_idx"]),
         (FederatedServer.fit, ["self"]),
     ]
@@ -157,6 +195,25 @@ def check_fedprox():
     record("偏离后为正", penalty > 0.0, "penalty=%.4f" % penalty)
     record("mu=0 时返回 None", fedprox_penalty(model, reference, 0.0) is None)
 
+    # 行为层面的回归：algorithm=fedavg 时即使配置里留了非零 fedprox_mu 也不能生效。
+    # 每次都要从**完全相同**的初始权重出发（梯度依赖当前权重），所以先固定初始化种子；
+    # 训练过程中的随机性由 train_round 内部的固定 seed 覆盖。
+    def update_once(algorithm, mu):
+        torch.manual_seed(7)
+        candidate = tiny_model()
+        initial = get_trainable_state(candidate)
+        client = _client_with_batches(candidate, algorithm, mu)
+        final = client.train_round(initial, 0)["state"]
+        return dict((key, final[key] - initial[key]) for key in initial)
+
+    plain = update_once("fedavg", 0.0)
+    with_mu = update_once("fedavg", 5.0)
+    record("fedavg 不受非零 prox_mu 影响", state_distance(plain, with_mu) == 0.0,
+           "更新量 L2 距离 %.3e" % state_distance(plain, with_mu))
+    prox = update_once("fedprox", 5.0)
+    record("fedprox 时 prox_mu 确实生效", state_distance(plain, prox) > 0.0,
+           "更新量 L2 距离 %.4f" % state_distance(plain, prox))
+
 
 # --------------------------------------------------------------- 5. 指标
 def check_metrics():
@@ -184,6 +241,15 @@ def check_metrics():
     record("最差客户端 = Client2", summary["worst_client_id_f1"] == "Client2",
            str(summary["worst_client_id_f1"]))
 
+    # NaN 客户端必须同时从宏平均、标准差和最差客户端里排除
+    per_client_with_nan = dict(per_client)
+    per_client_with_nan["Client3"] = dict(metrics, macro_f1=float("nan"))
+    summary = aggregate_client_metrics(per_client_with_nan)
+    record("NaN 客户端不参与宏平均", abs(summary["client_macro_f1"] - 0.7) < 1e-12,
+           "得到 %.4f" % summary["client_macro_f1"])
+    record("最差客户端同样忽略 NaN", summary["worst_client_id_f1"] == "Client2",
+           str(summary["worst_client_id_f1"]))
+
     single = binary_metrics(np.array([1, 1, 1]), np.array([0.6, 0.7, 0.8]))
     record("单类 split 的 AUC 为 nan", single["roc_auc"] != single["roc_auc"])
 
@@ -200,7 +266,7 @@ def check_participation():
     clients = dict(("Client%d" % index, _FakeClient(copy.deepcopy(global_model)))
                    for index in range(1, 6))
     cfg = {"federated": {"algorithm": "fedavg", "rounds": 1, "participation": 0.4}, "seed": 7}
-    server = FederatedServer(global_model, clients, cfg)
+    server = FederatedServer(get_trainable_state(global_model), clients, cfg)
     first = server.participants(0)
     second = server.participants(0)
     draws = [tuple(server.participants(round_idx)) for round_idx in range(5)]
@@ -236,7 +302,7 @@ def _stub_server(algorithm, model=None):
     model = model or tiny_model()
     stub = _StubClient(model)
     cfg = {"federated": {"algorithm": algorithm, "rounds": 2, "participation": 1.0}, "seed": 1}
-    return FederatedServer(model, {"Client1": stub}, cfg), stub
+    return FederatedServer(get_trainable_state(model), {"Client1": stub}, cfg), stub
 
 
 # ------------------------------------------------ 7. 算法与共享状态下发

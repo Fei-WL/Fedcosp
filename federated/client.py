@@ -105,7 +105,9 @@ class FederatedClient(object):
                 logits = forward_classification(self.model, x, padding_mask)
                 loss = self.criterion(logits, target)
 
-                if shared_state is not None:
+                # FedProx 近端项只在 fedprox 下生效：配置里留了非零 fedprox_mu
+                # 但 algorithm=fedavg 时，不能悄悄把 FedAvg 变成 FedProx。
+                if self.algorithm == "fedprox" and shared_state is not None:
                     penalty = fedprox_penalty(self.model, shared_state, self.prox_mu)
                     if penalty is not None:
                         loss = loss + penalty

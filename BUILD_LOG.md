@@ -22,6 +22,7 @@
 | 2026-10-11 | MOMENT 接入 | 新增 `models/moment_wrapper.py`（embedding 模式 + 冻结骨干 + 线性头，协议与已迁移模型一致）；`federated/model_io.py` 增加 `MODEL_MODULE_ALIASES` 与 `moment_model_path`；`.gitignore` 增加 `pretrained/` 与 `*.bin`；正式配置写入权重路径与 revision。 | A6000 上 `~/Project/fedpaad/models/MOMENT-1-base`（866M：config.json / model.safetensors / pytorch_model.bin），HF 缓存 `refs/main` = `5e44b0ea26376a176360f87831124e018f876d96` | 本地只验证了模块可导入（未装 momentfm 时不报错）；真实前向自检待服务器执行。 | 完成 | 见下一条记录。 |
 | 2026-10-11 | MOMENT 服务器验证 | 权重复制到项目内 `pretrained/MOMENT-1-base`；qwen35 环境补齐 einops / reformer-pytorch / sktime / patool / scikit-learn / scipy / matplotlib；`tests/verify_moment_backbone.py` 自检 13/13 通过；三轮验收在 qwen35 下复跑全部 PASS；方案 §3 门槛用新对照模型 Transformer 重跑，退出码 0。 | 提交 `ae6fe9a`、服务器 `/home/fwl/Project/fedcosp` | 自检发现并修掉一个真问题：MOMENT 的 `position_embedding.pe` 是冻结浮点 buffer，原聚合规则会把 3.8M 参数每轮送进通信；改为只收 BatchNorm 统计量后，共享状态只剩线性头 1,538 个参数。 | 完成 | 填正式实验的 rounds/local_epochs，跑 MOMENT 与 Transformer 的对照。 |
 | 2026-10-11 | 缺陷修复 | 修三个问题：`local_only` 每轮被重新拉回初始共享状态；每轮日志把聚合值当成每个客户端自己的 macro-F1；选择指标为 NaN 时会被选为最佳且之后无法更新。另补每客户端 VAL 指标与 `config_effective.json` 落盘，删掉两处死代码。 | 代码复查 + 固定种子探针 | `local_only` 探针：修复前固定种子下 3 轮的 train_loss 与 VAL 完全相同（0.6536935270 / 0.4392333688），修复后 0.6537→0.5825→0.5318、VAL 0.439→0.588→0.662；第三阶段自检新增 6 项回归共 43/43 通过；三个阶段脚本本地退出码全 0。 | 完成 | 推送后在 A6000 复跑三个阶段验收与 §3 门槛。 |
+| 2026-10-11 | 复查修复与重构 | 修两项 P2：`fedavg` 会受非零 `fedprox_mu` 影响（client.py）；最差客户端未与 NaN 过滤保持一致（metrics.py）。重构：所有客户端共享同一份冻结骨干，`FederatedServer` 改为只接收 `initial_state`、不再持有模型实例，装配完成后释放初始模型。 | 复查意见（两项 P2 + MOMENT 显存建议） | 本地：阶段一 PASS、阶段二 PASS、阶段三 47/47 PASS（新增 4 项行为回归：fedavg 更新量与 mu 无关、fedprox 有差异、NaN 同时退出宏平均与最差客户端统计）。 | 完成 | 推送后在 A6000 复验并确认显存收益。 |
 
 ## 第一步迁移记录（2026-10-10）
 
@@ -493,6 +494,48 @@ FedProx 的近端项也只在有共享状态时计算。
 | 方案 §3 门槛（Transformer，完整 Setting1） | 退出码 0，5/5 客户端，58,907 样本，305.95s，5 个产物写出 |
 
 门槛日志第一次正确显示各客户端自己的值：`Client1=0.8163, Client2=0.8051, Client3=0.4397, Client4=0.3274, Client5=0.4403`（修复前这五个位置都是同一个聚合值 0.5737），与 TEST 的强弱分布一致。这轮 VAL 宏平均 0.5658、TEST 宏平均 0.5658、balanced accuracy 0.5637、fault F1 0.8585、AUC 0.6097，仍然是**单轮单 epoch 的门槛数据，不得作为实验结果**。
+
+## 复查修复与显存重构记录（2026-10-11）
+
+### P2-1：FedAvg 会受非零 `fedprox_mu` 影响
+
+`federated/client.py` 原来只要 `shared_state` 不为空、`prox_mu > 0` 就加近端项，于是配置里留着 `fedprox_mu` 而 `algorithm` 写成 `fedavg` 时，FedAvg 会被悄悄变成 FedProx。已改为只在 `algorithm == "fedprox"` 时计算近端项；另外 `FederatedServer.__init__` 在算法不是 fedprox 却配了非零 `fedprox_mu` 时会在日志里明确提示该值不生效。
+
+行为回归（`tests/verify_phase3_federated.py`，从相同初始权重出发、跑 2 个 step 比较参数更新量）：
+
+```text
+fedavg  mu=0 vs mu=5   更新量 L2 距离 0.000e+00   ← 不再受影响
+fedprox mu=5           更新量 L2 距离 0.2857      ← 近端项确实生效
+```
+
+附带一个写测试时发现的实现事实：FedProx 的近端项在**第一步恒为 0**（此时本地权重就等于下发的全局状态，惩罚值与梯度都是 0），只有本地权重偏离之后才产生梯度。因此单 batch 的 FedProx 测试看不到任何差异，回归测试至少需要 2 个 step。
+
+### P2-2：最差客户端未与 NaN 过滤保持一致
+
+`federated/metrics.py` 里宏平均与标准差会过滤掉 NaN 客户端，但最差客户端用的是 `min(per_client.items(), key=...get(key, inf))`，NaN 和缺失键会以不可预期的方式参与比较（NaN 比较恒为假）。已改为先构造统一的“有效值”列表，宏平均、标准差、最差客户端三者都只用这批客户端。回归测试：加入一个 macro-F1 = NaN 的客户端后，宏平均仍为 0.7000，最差客户端仍是 Client2。
+
+### 重构：共享冻结骨干 + 服务器不再持有模型
+
+复查意见指出正式 Setting2 用 MOMENT 时会有 14（客户端）+ 1（server 的 `global_model`）= 15 份冻结骨干常驻显存，约 6.6 GB。已按建议重构：
+
+1. `exp/exp_federated.build_experiment` 先构造原型模型，取出 `initial_state`；
+2. 把**整体冻结**的子模块（MOMENT 的 `backbone`）预先塞进 `copy.deepcopy` 的 memo，客户端复制时直接复用同一个对象，只有 head 各自一份；共享前先 `module.eval()`；
+3. 客户端建好后 `del prototype, shared_modules`，初始模型不再保留；
+4. `FederatedServer.__init__(initial_state, clients, cfg)` —— 服务器只拿状态字典，训练、聚合、checkpoint 本来就只用状态字典。方案 §4 的接口签名同步更新。
+
+安全性前提（已写进 `MOMENT_BACKBONE_DECISION.md`）：骨干保持冻结、保持 `eval()`、客户端串行运行。只共享“整体冻结”的子模块——子模块内只要还有可训练参数就仍按客户端各复制一份。后续若解冻骨干，必须恢复每客户端独立状态。
+
+`tests/verify_moment_backbone.py` 增加复查要求的三项检查：
+
+| 检查 | 期望 |
+| --- | --- |
+| 所有客户端 backbone 的对象/存储唯一 | 同一个对象，参数 `data_ptr` 相同 |
+| head 彼此独立 | 对象不同、权重 `data_ptr` 不同 |
+| 联邦状态只含 head | 每个客户端恰好 2 个张量（`head.weight` / `head.bias`） |
+
+### 本地验证
+
+阶段一 PASS、阶段二 PASS、阶段三 47/47 PASS（退出码全 0）。
 
 ## 记录规则
 

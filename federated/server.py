@@ -27,8 +27,11 @@ SUPPORTED_ALGORITHMS = ("local_only", "fedavg", "fedprox")
 
 
 class FederatedServer(object):
-    def __init__(self, global_model, clients, cfg):
-        self.global_model = global_model
+    def __init__(self, initial_state, clients, cfg):
+        """``initial_state`` 是可聚合参数的 CPU 状态字典，服务器**不持有模型实例**：
+        训练、聚合、checkpoint 全都只用状态字典，多留一个完整模型（例如 MOMENT 骨干）
+        只会白占一份显存。
+        """
         self.clients = clients
         self.cfg = cfg
 
@@ -49,10 +52,14 @@ class FederatedServer(object):
         self.output_dir = cfg.get("output_dir")
         self.seed = cfg.get("seed")
 
-        self.global_state = get_trainable_state(global_model)
+        self.global_state = initial_state
         self.history = []
         self.best = None
         self.log_lines = []
+
+        if self.algorithm != "fedprox" and float(federated.get("fedprox_mu", 0.0) or 0.0) > 0:
+            self.log("注意：algorithm=%s，配置里的 fedprox_mu=%.4g 不会生效（只有 fedprox 会用）"
+                     % (self.algorithm, float(federated.get("fedprox_mu", 0.0))))
 
         # 所有客户端都从同一个初始状态起步（local_only 也依赖这一步保证起点一致）
         self._broadcast(self.global_state)

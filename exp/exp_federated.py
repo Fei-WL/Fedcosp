@@ -23,6 +23,7 @@ import numpy as np
 import torch
 
 from data_provider.federated_data import build_client_loaders, resolve_setting_dir
+from federated.aggregation import get_trainable_state
 from federated.client import FederatedClient
 from federated.model_io import build_model
 from federated.server import FederatedServer
@@ -100,14 +101,28 @@ def build_experiment(cfg, root=None, base_dir=None, setting=None, device_spec="a
     device = resolve_device(device_spec)
     set_seed(cfg.get("seed"))
     model_cfg = cfg.get("model", {})
-    global_model, configs, unknown_params = build_model(model_cfg, seq_len, channels, num_class)
+    prototype, configs, unknown_params = build_model(model_cfg, seq_len, channels, num_class)
+    initial_state = get_trainable_state(prototype)
+
+    # 整体冻结的子模块（例如 MOMENT 骨干）在所有客户端之间共享同一个实例：
+    # 它们不参与训练也不需要各自一份副本，把 id 预先塞进 deepcopy 的 memo 里，
+    # 复制时就会直接复用对象而不是再复制一份权重。
+    # 前提是该子模块整体冻结；只要里面还有可训练参数，就仍然按客户端各复制一份。
+    shared_modules = {}
+    for name, module in prototype.named_children():
+        if not any(parameter.requires_grad for parameter in module.parameters()):
+            module.eval()
+            shared_modules[id(module)] = module
 
     federated_clients = {}
     for client_id in sorted(loaders):
-        model = copy.deepcopy(global_model)
+        model = copy.deepcopy(prototype, dict(shared_modules))
         federated_clients[client_id] = FederatedClient(client_id, model, loaders[client_id],
                                                        cfg, device)
-    server = FederatedServer(global_model.to(device), federated_clients, cfg)
+    # 初始模型只在装配阶段用来取初始状态和共享子模块，装配完就释放
+    del prototype, shared_modules
+
+    server = FederatedServer(initial_state, federated_clients, cfg)
 
     meta = {
         "setting_dir": setting_dir,

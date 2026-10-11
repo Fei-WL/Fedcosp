@@ -35,7 +35,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from data_provider.federated_data import load_config  # noqa: E402
-from exp.exp_federated import run_federated  # noqa: E402
+from exp.exp_federated import build_experiment, run_federated  # noqa: E402
 from federated.aggregation import get_trainable_state  # noqa: E402
 from federated.model_io import build_model, forward_classification  # noqa: E402
 
@@ -119,10 +119,52 @@ def main():
     total = sum(tensor.numel() for tensor in state.values())
     record("通信量远小于骨干", total < 10000, "%d 个参数" % total)
 
-    # ---- 5. 一轮最小联邦 ----
+    # ---- 4. 多客户端共享冻结骨干 ----
     exit_code = 0
     if not args.skip_federated:
-        print("\n4. 最小联邦轮次（限批次，仅代码门槛）")
+        print("\n4. 多客户端共享冻结骨干")
+        client_ids = [name.strip() for name in args.clients.split(",") if name.strip()]
+        round_overrides = {
+            "federated": {"rounds": 1, "local_epochs": 1, "participation": 1.0,
+                          "local_max_batches": args.local_max_batches},
+            "dataloader": {"batch_size": args.batch_size},
+        }
+        if args.model_path:
+            round_overrides["model"] = {"path": args.model_path}
+
+        server, _meta = build_experiment(cfg, device_spec=args.device, clients=client_ids,
+                                         overrides=round_overrides)
+        models = [server.clients[client_id].model for client_id in sorted(server.clients)]
+        record("至少 2 个客户端可供比较", len(models) >= 2, "%d 个" % len(models))
+
+        backbones = [model.backbone for model in models]
+        record("所有客户端共享同一个骨干对象",
+               all(backbone is backbones[0] for backbone in backbones))
+        first = next(backbones[0].parameters())
+        record("骨干权重只有一份存储",
+               all(next(model.backbone.parameters()).data_ptr() == first.data_ptr()
+                   for model in models),
+               "%d 个参数，data_ptr=%d" % (sum(p.numel() for p in backbones[0].parameters()),
+                                           first.data_ptr()))
+
+        heads = [model.head for model in models]
+        record("各客户端 head 是独立对象", len(set(id(head) for head in heads)) == len(heads))
+        record("各客户端 head 权重是独立存储",
+               len(set(head.weight.data_ptr() for head in heads)) == len(heads))
+
+        states = [get_trainable_state(model) for model in models]
+        record("每个客户端的联邦状态只含 head",
+               all(all(key.startswith("head.") for key in state) for state in states))
+        record("聚合张量数与客户端数无关",
+               all(len(state) == 2 for state in states),
+               "每个客户端 %d 个张量（head.weight / head.bias）" % len(states[0]))
+        record("server 不再持有模型实例", not hasattr(server, "global_model"))
+
+        del server, models, backbones, heads, states
+
+    # ---- 5. 一轮最小联邦 ----
+    if not args.skip_federated:
+        print("\n5. 最小联邦轮次（限批次，仅代码门槛）")
         overrides = {
             "federated": {"rounds": 1, "local_epochs": 1, "participation": 1.0,
                           "local_max_batches": args.local_max_batches},
