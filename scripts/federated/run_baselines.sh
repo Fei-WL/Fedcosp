@@ -45,12 +45,19 @@ DRY_RUN=0
 [ "${1:-}" = "--dry-run" ] && DRY_RUN=1
 
 mkdir -p "$LOG_DIR"
-RESULTS=()      # "exp gpu status seconds output_dir"
+# 队列跑在后台子 shell 里，变量改动传不回父进程，所以结果统一写文件再汇总
+SUMMARY_FILE="${LOG_DIR}/run_baselines_summary.txt"
+: > "$SUMMARY_FILE"
 
 # ------------------------------------------------------------------ 工具函数
 ts() { date '+%Y-%m-%d %H:%M:%S'; }
 
 say() { echo "[$(ts)] $*"; }
+
+record_result() {
+    # 字段用 | 分隔，避免产物路径里的空格把汇总表拆错列
+    echo "$1" >> "$SUMMARY_FILE"
+}
 
 gpu_free_mib() {
     nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits \
@@ -99,16 +106,16 @@ run_one() {
 
     if [ ! -f "$script" ]; then
         say "跳过：找不到 $script"
-        RESULTS+=("$name gpu$gpu MISSING 0 -")
+        record_result "${name}|gpu${gpu}|MISSING|0|-"
         return 1
     fi
     if [ "$DRY_RUN" = "1" ]; then
         say "[dry-run] bash $script $gpu   （日志将写到 $log）"
-        RESULTS+=("$name gpu$gpu DRYRUN 0 -")
+        record_result "${name}|gpu${gpu}|DRYRUN|0|-"
         return 0
     fi
     if ! wait_gpu_free "$gpu" "$MIN_FREE_MIB"; then
-        RESULTS+=("$name gpu$gpu NOGPU 0 -")
+        record_result "${name}|gpu${gpu}|NOGPU|0|-"
         return 1
     fi
 
@@ -127,13 +134,14 @@ run_one() {
     ended=$(date +%s)
 
     local out_dir
-    out_dir=$(grep -a -m1 '^产物 :' "$log" | tail -1 | sed 's/^产物 *: *//')
+    out_dir=$(grep -a '^产物 :' "$log" | tail -1 | sed 's/^产物 *: *//')
     if [ "$status" -eq 0 ]; then
         say "完成 $name（GPU $gpu），耗时 $((ended - started))s"
+        record_result "${name}|gpu${gpu}|OK|$((ended - started))|${out_dir:-未知}"
     else
         say "失败 $name（GPU $gpu），退出码 $status，耗时 $((ended - started))s，详见 $log"
+        record_result "${name}|gpu${gpu}|FAIL:${status}|$((ended - started))|${out_dir:-未知}"
     fi
-    RESULTS+=("$name gpu$gpu $([ "$status" -eq 0 ] && echo OK || echo FAIL:$status) $((ended - started)) ${out_dir:-未知}")
     return "$status"
 }
 
@@ -170,12 +178,16 @@ wait "$PID_B"; STATUS_B=$?
 echo ""
 echo "================ 汇总 ================"
 printf "%-22s %-6s %-10s %8s  %s\n" "实验" "GPU" "状态" "耗时(s)" "产物目录"
-for row in "${RESULTS[@]}"; do
-    # shellcheck disable=SC2086
-    printf "%-22s %-6s %-10s %8s  %s\n" $row
-done
+if [ -s "$SUMMARY_FILE" ]; then
+    while IFS='|' read -r name gpu status seconds out_dir; do
+        printf "%-22s %-6s %-10s %8s  %s\n" "$name" "$gpu" "$status" "$seconds" "$out_dir"
+    done < "$SUMMARY_FILE"
+else
+    echo "(没有记录到任何实验)"
+fi
 echo "====================================="
 say "队列退出状态：GPU $GPU_A=$STATUS_A，GPU $GPU_B=$STATUS_B"
+say "汇总文件：$SUMMARY_FILE"
 
 if [ "$RESTART_OCCUPIER_AFTER" = "1" ] && [ "$DRY_RUN" != "1" ] && [ -x "$OCCUPIER_CTL" ]; then
     say "重新占卡：$OCCUPIER_CTL --id $OCCUPIER_INSTANCE start"
