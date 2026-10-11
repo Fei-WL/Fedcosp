@@ -12,6 +12,8 @@
 | 2026-10-11 | 第一阶段验收 | 新增 `tests/verify_phase1_migration.py`：迁移清单 SHA-256/blob 追溯、迁移模块导入与分类入口闭包、`[B,L,C]`+padding_mask→`[B,K]` 协议自检；本地（base Anaconda，CPU）先跑通。 | 方案 §4 第一步迁移完成条件、§3 三步流程 | 本地：94/94 校验通过、导入 89/92（3 个已知缺口）、闭包全通过、5 个模型 `[8,1024,1]`→`[8,2]`，VERDICT: PASS。工程自检，不含数据与训练。 | 完成 | 推送后在 A6000 的 conda torch 环境复跑。 |
 | 2026-10-11 | 第一阶段验收 | A6000 复跑同一脚本：`git pull --ff-only` 到 `1d27658` 后以 conda torch 环境执行 `tests/verify_phase1_migration.py --source-repo /home/fwl/Project/time-series-lib`。 | 提交 `1d27658`、服务器 `/home/fwl/Project/fedcosp`、来源仓库 `/home/fwl/Project/time-series-lib` | 退出码 0，VERDICT: PASS：94/94 目标文件与来源提交 blob 一致；分类入口闭包 7 项全通；5 个模型在 cuda:2 上 `[8,1024,1]`→`[8,2]`。第一阶段验收完成。 | 完成 | 进入第二步联邦数据读取；先处理下方记录的服务器根分区写满问题。 |
 | 2026-10-11 | 环境告警 | 检查服务器磁盘时发现根分区 `/dev/nvme1n1p2` 已 100% 占用（1.9T 用满、可用 0），`/tmp` 位于该分区，写日志即报 `No space left on device`。 | `df -h`、验证脚本执行时的 tee 报错 | 项目目录与数据在 `/home`（剩 1.3T）不受影响；未清理任何文件，未判断归属。 | 待处理 | 需要用户确认后再清理或迁移 `/tmp`。 |
+| 2026-10-11 | 第二步数据读取 | 新增 `data_provider/federated_dataset.py`、`data_provider/federated_data.py`、`data_provider/dataset_audit.py`、`configs/fedcosp/rotatebearing_setting2.json`、`configs/fedcosp/server_validation_setting1.json`、`tests/verify_phase2_data.py`；`.gitignore` 改为忽略字节码与模型权重（`*.pt`/`*.pth`/`*.ckpt`），结果文件保持可同步。 | `DATASET_AUDIT_ROTATEBEARING.md` 的布局与标签映射、`E:\Code\RotateBearing\00Base` 实数据 | 本地只读验收 Setting2 与 Setting1 均 PASS：客户端数、三个 split 样本数、TRAIN normal/fault 与审计文档完全一致；14 个客户端全量遍历，语义标签一致、VAL/TEST 顺序可复现、数据目录 140 个文件零变化。 | 完成 | 推送后在 A6000 用真实数据复跑两个 setting。 |
+| 2026-10-11 | run.py 补完 | 保留并把 `run.py` 的分类化改动补完：删除 6 个未迁移的非分类 exp import，任务分发固定为 `Exp = Exp_Classification`；`MIGRATION_MANIFEST.json` 新增 `deviations` 段记录迁移后的有意改动，第一阶段验收脚本对 `deviations` 中的路径改按 `current` 校验。 | 用户对 `run.py` 的改动与“保留并补完”的确认 | `import run` 由失败转为成功；第一阶段验收脚本本地重跑 VERDICT: PASS（清单校验通过、来源提交比对仍用迁移记录、分类入口闭包与形状自检不变）。 | 完成 | 与第二步一并推送并在服务器复跑。 |
 
 ## 第一步迁移记录（2026-10-10）
 
@@ -91,6 +93,82 @@ git pull --ff-only origin master
 ### 本轮新增未解决问题
 
 1. **服务器根分区写满**：`/dev/nvme1n1p2`（挂载 `/`，1.9T）已 100% 占用、可用 0，`/tmp` 就在该分区上，验证时 `tee` 直接报 `No space left on device`。项目目录与数据都在 `/home`（剩 1.3T），当前不受影响，但后续 pip 安装、临时文件、部分库的缓存会失败。未清理任何文件，也未判断文件归属，等确认后再处理。
+
+## 第二步联邦数据读取记录（2026-10-11）
+
+### 新增文件与职责
+
+| 文件 | 职责 |
+| --- | --- |
+| `data_provider/federated_dataset.py` | `FederatedNpyDataset`（客户端 + split 维度）、本地标签映射与共享语义映射、`federated_collate` |
+| `data_provider/federated_data.py` | 配置加载、Setting 目录解析、客户端枚举、`build_client_datasets()` / `build_client_loaders()` |
+| `data_provider/dataset_audit.py` | 只读审计入口 `audit_setting(data_root, setting)` 与命令行 |
+| `configs/fedcosp/rotatebearing_setting2.json` | 正式实验配置（Setting2、14 客户端、normal/fault） |
+| `configs/fedcosp/server_validation_setting1.json` | 方案 §3 步骤 3 的服务器一轮一 epoch 验证配置（Setting1、5 客户端） |
+| `tests/verify_phase2_data.py` | 第二阶段验收脚本：接口契约、语义一致性、顺序可复现、样本数比对、只读确认 |
+
+`.gitignore` 同时更新：忽略 `__pycache__/`、`*.py[cod]`、`.venv/`、`checkpoints/` 与模型权重 `*.pt` / `*.pth` / `*.ckpt` / `*.safetensors`；**结果文件（日志、JSON、CSV 等）不忽略，按确认结论保持可同步**。
+
+### 接口与约定
+
+- `FederatedNpyDataset(client_dir, split, local_map, semantic_map)`：`__getitem__` 返回 `x[L, C] float32`、`local_y[1] int64`、`semantic_y[1] int64`。
+- `federated_collate(batch)`：返回 `x[B,L,C]`、`local_y[B,1]`、`semantic_y[B,1]`、`padding_mask[B,L]`；窗口定长，`padding_mask` 全为 `True`，对应上游分类协议的 `model(x, padding_mask, None, None)`。
+- `build_client_loaders(cfg)`：返回 `{client_id: {"train"/"val"/"test": DataLoader}}`；TRAIN `shuffle=True`，VAL/TEST 固定顺序。
+- 标签映射版本 `normal_fault@v1`：本地标签沿用各客户端 `desc.json` 的 `class_names` 顺序（0 号为健康），共享语义由 `task.normal_local_index = 0` 推导；配置里的 `semantic_map` 只做校验，若与推导结果冲突直接报错。
+- 输入统一转 `float32`（CWRU/PU 原始 `float64`）、标签统一转 `int64`（原始 `int32`）；`*_ids.npy` 只在数据集上暴露为 `.ids`，不参与索引、不进入 `__getitem__` 返回值。
+- 数据目录一律只读打开（输入用 `np.load(..., mmap_mode="r")`），联邦读取不触碰单机 `data_provider()`。
+
+### 本地只读验收（`E:\Code\RotateBearing\00Base`）
+
+配置里的 `dataset.root` 指向服务器路径，本地用 `--root E:/Code/RotateBearing --base-dir 00Base` 覆盖；`FEDCOSP_DATA_ROOT` 环境变量优先级低于命令行、高于配置文件。
+
+- `python data_provider/dataset_audit.py --root E:/Code/RotateBearing --base-dir 00Base --setting Setting2` → PASS，errors=0 / warnings=0。
+- `python tests/verify_phase2_data.py --config configs/fedcosp/rotatebearing_setting2.json --root E:/Code/RotateBearing --base-dir 00Base --setting Setting2` → PASS。
+- `python data_provider/dataset_audit.py --config configs/fedcosp/server_validation_setting1.json --root E:/Code/RotateBearing --base-dir 00Base` → PASS。
+
+| Setting | 客户端 | TRAIN | VAL | TEST | TRAIN normal | TRAIN fault | 与审计文档 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Setting2 | 14 | 35,760 | 10,063 | 4,881 | 7,402 | 28,358 | 全部一致 |
+| Setting1 | 5 | 58,907 | 16,662 | 8,209 | 12,074 | 46,833 | 客户端数与三个 split 一致 |
+
+其他检查：14 个客户端三个 split 全量遍历，`semantic_y == (local_y != 0)` 全部成立；VAL/TEST 连续两次遍历标签序列完全相同；`dataset.label_counts()` 与遍历计数一致；数据目录 140 个文件在验收前后大小与 mtime 零变化。
+
+### 本轮实现中修掉的问题
+
+1. `check_semantic_map` 最初要求配置的 `semantic_map` 与客户端本地标签集合完全相同，导致只有 4 类的 CWRU 客户端在建 loader 时直接报错。已改为只比对客户端实际出现的标签，配置里多出的键（属于 5 类客户端）忽略。
+
+### 未解决问题
+
+1. 服务器根分区写满的问题仍未处理（见上一节）。
+2. `dataset.root` 与具体机器绑定：正式配置写服务器路径，本地跑必须显式 `--root` 或设置 `FEDCOSP_DATA_ROOT`。这是有意为之，避免同一份配置在两台机器上都“看起来正确”。
+
+## run.py 分类化记录（2026-10-11）
+
+第一步记录的未解决问题 1（`import run` 因 6 个未迁移的非分类 `exp_*` 模块而失败）在本节解决。处理方式经用户确认：保留改动并补完。
+
+### 改动内容
+
+- 删除 `run.py` 顶部的 6 个 import：`exp_long_term_forecasting`、`exp_imputation`、`exp_short_term_forecasting`、`exp_anomaly_detection`、`exp_classification_cl`、`exp_classification_v2`。
+- 任务分发由原来的 5 分支 `if args.task_name == ...` 链改为固定 `Exp = Exp_Classification`（该行由用户在 2026-10-11 先行改出）。
+- 其余部分（argparse、`set_seed`、训练/测试调用）未改动；`run.py` 因此成为只驱动分类任务的单机入口。
+
+### 记录方式
+
+`MIGRATION_MANIFEST.json` 的 `files[]` **保持迁移当时的逐字节记录不变**，另增 `deviations[]`：
+
+```text
+path      : run.py
+migrated  : 15,419 字节，sha256 971f7312…53ee，blob 8250ae14…d48c
+current   : 14,471 字节，sha256 fda45981…455e，blob 00708b9b…adae
+```
+
+第一阶段验收脚本据此调整：清单里属于 `deviations` 的路径改按 `current` 校验，**来源提交比对仍使用 `files[]` 里的迁移记录**，因此“迁移内容可追溯到来源提交”这一条不受影响。
+
+### 验证
+
+- 本地 `import run` 由 `ModuleNotFoundError` 转为成功。
+- `python tests/verify_phase1_migration.py --device cpu` → VERDICT: PASS，其中迁移清单可追溯（94/94，含 1 个已记录偏离）、分类入口闭包、分类输入协议三项均 PASS。
+- 6 个非分类 `exp_*` 模块仍未迁移；3 个启动即失败的模块缺口（`models.Roformer`、`layers.DAGCN`、`utils.ADFtest`）不受影响。
 
 ## 记录规则
 

@@ -1,0 +1,46 @@
+{
+  "_comment": "FedCoSP 正式实验配置：完整 Setting2、14 个客户端、共享 normal/fault 任务。数据路径可用 FEDCOSP_DATA_ROOT 或命令行 --root 覆盖。",
+  "dataset": {
+    "root": "/home/fwl/Project/dataset/RotateBearing",
+    "base_dir": "00Base",
+    "setting": "Setting2",
+    "mmap": true,
+    "root_env_override": "FEDCOSP_DATA_ROOT"
+  },
+  "task": {
+    "shared": "normal_fault",
+    "normal_local_index": 0,
+    "semantic_map": {
+      "0": 0,
+      "1": 1,
+      "2": 1,
+      "3": 1,
+      "4": 1
+    },
+    "private_local_classes": "各客户端 desc.json 的 class_names：CWRU 4 类、PU 5 类、SEU bearing 5 类、SEU gear 5 类",
+    "note": "本地标签 0 为健康状态，其余全部折叠为 fault=1；semantic_map 只用于校验，权威来源是 normal_local_index 与各客户端 desc.json。"
+  },
+  "model": {
+    "name": "MOMENT",
+    "model_id": "AutonLab/MOMENT-1-base",
+    "revision": null,
+    "backbone": "frozen_embedding"
+  },
+  "dataloader": {
+    "batch_size": 64,
+    "num_workers": 0,
+    "pin_memory": false,
+    "drop_last": false
+  },
+  "federated": {
+    "algorithm": "fedavg",
+    "rounds": null,
+    "local_epochs": null,
+    "participation": 1.0
+  },
+  "evaluation": {
+    "selection_metric": "client_macro_f1"
+  },
+  "seed": 3407,
+  "_pending": "federated.rounds、federated.local_epochs、model.revision 必须由正式实验计划填入具体值；null 表示尚未确定，不得当作默认值使用。"
+}

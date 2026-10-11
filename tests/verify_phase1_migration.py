@@ -45,7 +45,8 @@ EXPECTED_IMPORT_FAILURES = {
     "utils.ADFtest": "依赖 arch，requirements.txt 未声明，迁移代码中无引用",
 }
 
-# run.py 顶部 import 的 6 个非分类 exp 模块未迁移，因此 run.py 作为整体不可导入。
+# 这 6 个非分类 exp 模块未迁移。2026-10-11 起 run.py 已不再 import 它们
+# （见 MIGRATION_MANIFEST.json 的 deviations），run.py 只驱动分类任务。
 RUN_PY_MISSING_MODULES = [
     "exp.exp_long_term_forecasting",
     "exp.exp_imputation",
@@ -117,31 +118,40 @@ def check_manifest(source_repo, commit):
     with io.open(MANIFEST_PATH, encoding="utf-8") as handle:
         manifest = json.load(handle)
     entries = manifest["files"]
+    deviations = dict((item["path"], item) for item in manifest.get("deviations", []))
     print("manifest    :", MANIFEST_PATH)
     print("source commit:", manifest["source"]["commit"])
     print("entries     :", len(entries))
 
     problems = []
     normalized = []
+    deviated = []
     for entry in entries:
         rel = entry["target_path"]
         path = os.path.join(ROOT, rel.replace("/", os.sep))
         if not os.path.isfile(path):
             problems.append("MISSING %s" % rel)
             continue
+        # 迁移之后经确认改过的文件，按 deviations 里记录的当前值校验
+        record = deviations.get(rel, {}).get("current", entry)
         with open(path, "rb") as handle:
             data = handle.read()
-        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
-            if hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest() == entry["sha256"]:
+        if hashlib.sha256(data).hexdigest() != record["sha256"]:
+            if hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest() == record["sha256"]:
                 normalized.append(rel)          # CRLF 检出，内容一致
                 data = data.replace(b"\r\n", b"\n")
             else:
                 problems.append("SHA256 MISMATCH %s" % rel)
                 continue
-        if git_blob_sha1(data) != entry["git_blob_sha1"]:
+        if git_blob_sha1(data) != record["git_blob_sha1"]:
             problems.append("BLOB MISMATCH %s" % rel)
+        if rel in deviations:
+            deviated.append(rel)
 
     print("sha256 ok   : %d/%d" % (len(entries) - len(problems), len(entries)))
+    for rel in deviated:
+        print("迁移后有意偏离: %s（按 manifest.deviations 校验，原因：%s）"
+              % (rel, deviations[rel].get("reason", "")))
     if normalized:
         print("crlf-normalized (内容一致，仅检出换行不同): %d 个，例如 %s"
               % (len(normalized), normalized[0]))

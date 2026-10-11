@@ -1198,6 +1198,25 @@
       "version_drift_note": "requirements.txt 为上游旧 pin（torch==1.7.1、numpy==1.23.5、sktime==0.16.1 等），在当前 Python 3.12 环境下未按旧 pin 安装；实际验证版本见上。"
     }
   },
+  "deviations": [
+    {
+      "path": "run.py",
+      "date": "2026-10-11",
+      "approved_by": "用户确认：保留改动并补完",
+      "reason": "run.py 是单机入口，改为只驱动分类任务：删掉 6 个未迁移的非分类 exp import，任务分发固定为 Exp_Classification。分类入口依赖闭包不变，联邦入口仍然是新增的 run_federated.py。",
+      "migrated": {
+        "size_bytes": 15419,
+        "sha256": "971f731250af960b36ad31f7191589d83609984a5881d2d3f4914729d92653ee",
+        "git_blob_sha1": "8250ae1452e741e3a9e4554f4e82869900fcd48c"
+      },
+      "current": {
+        "size_bytes": 14471,
+        "sha256": "fda45981cae761d66e1bb8322b721e375f2e01366dce7ab260259b26dfce455e",
+        "git_blob_sha1": "00708b9b6f76229b83a0877775a442dd4fe4adae"
+      },
+      "note": "files[] 保留迁移当时的逐字节记录；deviations[] 记录迁移之后经确认的有意改动，验收脚本对这里的路径改按 current 校验，来源提交比对仍用 files[] 里的迁移记录。"
+    }
+  ],
   "known_gaps": [
     {
       "id": "run-entry-import",
