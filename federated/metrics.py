@@ -37,6 +37,16 @@ SUMMARY_SUFFIX = {
     "roc_auc": "roc_auc",
 }
 
+# 汇总键 -> 客户端级键的反查，用于“按同一个指标做每客户端选择”
+# （例如 selection_metric = client_macro_f1 对应每客户端的 macro_f1）。
+PER_CLIENT_KEYS = dict(("client_macro_%s" % suffix, key)
+                       for key, suffix in SUMMARY_SUFFIX.items())
+
+
+def per_client_key(summary_key, default="macro_f1"):
+    """把 ``client_macro_xxx`` 形式的汇总键映射回客户端级指标名。"""
+    return PER_CLIENT_KEYS.get(summary_key, default)
+
 
 def binary_metrics(labels, probabilities, threshold=0.5):
     """由标签与 ``fault`` 概率计算二分类指标。"""

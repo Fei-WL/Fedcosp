@@ -21,7 +21,7 @@ import random
 import torch
 
 from federated.aggregation import fedavg, get_trainable_state, load_trainable_state
-from federated.metrics import aggregate_client_metrics
+from federated.metrics import aggregate_client_metrics, per_client_key
 
 SUPPORTED_ALGORITHMS = ("local_only", "fedavg", "fedprox")
 
@@ -49,12 +49,20 @@ class FederatedServer(object):
         evaluation = cfg.get("evaluation", {})
         self.selection_metric = str(evaluation.get("selection_metric", "client_macro_f1"))
         self.selection_greater_is_better = bool(evaluation.get("greater_is_better", True))
+        # 早停：rounds 是上限预算，连续 patience 轮选择指标没有提升就停（0 = 不早停）
+        self.patience = int(evaluation.get("patience", 0) or 0)
+        self.min_rounds = max(1, int(evaluation.get("min_rounds", 1) or 1))
+        self.per_client_metric = per_client_key(self.selection_metric)
         self.output_dir = cfg.get("output_dir")
         self.seed = cfg.get("seed")
 
         self.global_state = initial_state
         self.history = []
         self.best = None
+        self.client_best = {}           # local_only：每个客户端自己的最佳轮次
+        self.rounds_run = 0
+        self.rounds_without_improvement = 0
+        self.stopped_early = False
         self.log_lines = []
 
         if self.algorithm != "fedprox" and float(federated.get("fedprox_mu", 0.0) or 0.0) > 0:
@@ -101,12 +109,36 @@ class FederatedServer(object):
         return value > reference if self.selection_greater_is_better else value < reference
 
     def _snapshot(self):
-        """当前“最佳模型”的快照：fedavg/local_only 统一按客户端状态保存。"""
+        """当前“最佳模型”的快照。
+
+        * ``fedavg`` / ``fedprox``：一份全局状态；
+        * ``local_only``：每个客户端**自己最好那一轮**的状态（等价于单机 early stopping），
+          内容取自 ``self.client_best``，因此在 ``fit()`` 结尾会再刷新一次。
+        """
         if self.algorithm == "local_only":
-            return {"client_states": dict(
-                (client_id, get_trainable_state(client.model))
-                for client_id, client in self.clients.items())}
+            return {"client_states": dict((client_id, entry["state"])
+                                          for client_id, entry in self.client_best.items())}
         return {"global_state": self.global_state}
+
+    def _update_client_best(self, per_client, round_idx):
+        """``local_only`` 专用：按同一指标逐个客户端记录最佳轮次与当时的状态。"""
+        for client_id, metrics in per_client.items():
+            value = metrics.get(self.per_client_metric)
+            if value is None or (isinstance(value, float) and value != value):
+                continue
+            current = self.client_best.get(client_id)
+            if current is None or self._is_better(value, current["metric"]):
+                self.client_best[client_id] = {
+                    "metric": float(value),
+                    "round": int(round_idx),
+                    "state": get_trainable_state(self.clients[client_id].model),
+                }
+
+    def should_stop(self):
+        """是否满足早停条件（``patience <= 0`` 表示不早停，跑满 ``rounds``）。"""
+        if self.patience <= 0 or self.rounds_run < self.min_rounds:
+            return False
+        return self.rounds_without_improvement >= self.patience
 
     def _restore(self, snapshot):
         if "client_states" in snapshot:
@@ -148,6 +180,12 @@ class FederatedServer(object):
         if improved:
             self.best = {"round": int(round_idx), "metric": float(metric),
                          "snapshot": self._snapshot()}
+            self.rounds_without_improvement = 0
+        else:
+            self.rounds_without_improvement += 1
+        self.rounds_run += 1
+        if self.algorithm == "local_only":
+            self._update_client_best(per_client, round_idx)
 
         record = {
             "round": int(round_idx),
@@ -161,6 +199,7 @@ class FederatedServer(object):
             "selection_metric": self.selection_metric,
             "selection_value": float(metric),
             "is_best": bool(improved),
+            "rounds_without_improvement": int(self.rounds_without_improvement),
         }
         self.history.append(record)
 
@@ -173,30 +212,55 @@ class FederatedServer(object):
         return record
 
     def fit(self):
-        """跑满 ``federated.rounds`` 轮，最后用最佳状态评估 TEST。"""
-        self.log("算法 %s，轮次 %d，参与率 %.2f，客户端 %d 个，选择指标 %s"
-                 % (self.algorithm, self.rounds, self.participation,
-                    len(self.clients), self.selection_metric))
+        """跑到 ``federated.rounds`` 上限，期间按 ``evaluation.patience`` 早停，
+        最后用最佳状态评估 TEST。"""
+        self.log("算法 %s，轮次上限 %d，参与率 %.2f，客户端 %d 个，选择指标 %s%s"
+                 % (self.algorithm, self.rounds, self.participation, len(self.clients),
+                    self.selection_metric,
+                    "，早停 patience=%d（min_rounds=%d）" % (self.patience, self.min_rounds)
+                    if self.patience > 0 else "，不早停"))
         for round_idx in range(self.rounds):
             self.run_round(round_idx)
+            if self.should_stop():
+                self.stopped_early = True
+                self.log("[early-stop] 第 %d 轮后停止：%s 连续 %d 轮没有提升"
+                         "（最佳 %.4f @ 第 %d 轮，已跑 %d/%d 轮）"
+                         % (round_idx, self.selection_metric, self.rounds_without_improvement,
+                            self.best["metric"], self.best["round"], self.rounds_run, self.rounds))
+                break
 
         if self.best is None:
             raise RuntimeError("没有产生任何最佳 checkpoint，检查选择指标 %s" % self.selection_metric)
+        if self.algorithm == "local_only":
+            # 每客户端最佳可能在最后一次“整体提升”之后仍有更新，这里用最新值覆盖快照
+            self.best["snapshot"] = self._snapshot()
         self._restore(self.best["snapshot"])
 
         test_per_client, test_summary = self.evaluate_clients("test")
-        self.log("[final] 用第 %d 轮的最佳状态评估 TEST：%s %.4f，worst client %.4f"
-                 % (self.best["round"], self.selection_metric, self.best["metric"],
-                    test_summary.get("worst_client_f1", float("nan"))))
+        if self.algorithm == "local_only":
+            self.log("[final] 用各客户端自己的最佳轮次评估 TEST（%s）：%s"
+                     % (self.per_client_metric,
+                        ", ".join("%s@r%d" % (client_id, entry["round"])
+                                  for client_id, entry in sorted(self.client_best.items()))))
+        else:
+            self.log("[final] 用第 %d 轮的最佳状态评估 TEST：%s %.4f，worst client %.4f"
+                     % (self.best["round"], self.selection_metric, self.best["metric"],
+                        test_summary.get("worst_client_f1", float("nan"))))
 
         return {
             "algorithm": self.algorithm,
             "rounds": self.rounds,
+            "rounds_run": self.rounds_run,
+            "stopped_early": self.stopped_early,
+            "patience": self.patience,
+            "min_rounds": self.min_rounds,
             "participation": self.participation,
             "num_clients": len(self.clients),
             "selection_metric": self.selection_metric,
             "best": {"round": self.best["round"], "val_%s" % self.selection_metric:
                      self.best["metric"]},
+            "client_best_rounds": dict((client_id, entry["round"])
+                                       for client_id, entry in self.client_best.items()) or None,
             "val_scores": [{"round": item["round"],
                             "value": item["selection_value"],
                             "is_best": item["is_best"]} for item in self.history],

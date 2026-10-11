@@ -24,6 +24,7 @@
 | 2026-10-11 | 缺陷修复 | 修三个问题：`local_only` 每轮被重新拉回初始共享状态；每轮日志把聚合值当成每个客户端自己的 macro-F1；选择指标为 NaN 时会被选为最佳且之后无法更新。另补每客户端 VAL 指标与 `config_effective.json` 落盘，删掉两处死代码。 | 代码复查 + 固定种子探针 | `local_only` 探针：修复前固定种子下 3 轮的 train_loss 与 VAL 完全相同（0.6536935270 / 0.4392333688），修复后 0.6537→0.5825→0.5318、VAL 0.439→0.588→0.662；第三阶段自检新增 6 项回归共 43/43 通过；三个阶段脚本本地退出码全 0。 | 完成 | 推送后在 A6000 复跑三个阶段验收与 §3 门槛。 |
 | 2026-10-11 | 复查修复与重构 | 修两项 P2：`fedavg` 会受非零 `fedprox_mu` 影响（client.py）；最差客户端未与 NaN 过滤保持一致（metrics.py）。重构：所有客户端共享同一份冻结骨干，`FederatedServer` 改为只接收 `initial_state`、不再持有模型实例，装配完成后释放初始模型。 | 复查意见（两项 P2 + MOMENT 显存建议） | 本地：阶段一 PASS、阶段二 PASS、阶段三 47/47 PASS（新增 4 项行为回归：fedavg 更新量与 mu 无关、fedprox 有差异、NaN 同时退出宏平均与最差客户端统计）。 | 完成 | 推送后在 A6000 复验并确认显存收益。 |
 | 2026-10-11 | 训练入口 | `run_federated.py` 扩展命令行：补齐模型超参数（`--d-model/--d-ff/--e-layers/--n-heads/--dropout/--embedding-position/--activation/--model-param`）、`--seed/--fedprox-mu/--optimizer/--learning-rate/--weight-decay/--num-workers/--model-path`。新增 `scripts/federated/` 五个 bash 启动脚本，参数写法与上游 Graphformer.sh 一致。 | 用户要求沿用上游 bash 脚本的启动方式 | 本地冒烟：`--d-model 32 --e-layers 1 --seed 123` 等覆盖全部正确落入 `config_effective.json`，单轮训练跑通。 | 完成 | 服务器上做 `bash -n` 语法检查与脚本冒烟。 |
+| 2026-10-11 | 早停机制 | 加入联邦早停：`evaluation.patience`（连续多少轮选择指标无提升就停，0=不早停）与 `min_rounds`；`rounds` 从固定值改为**上限预算**。`local_only` 另外按同一指标逐个客户端保留各自最佳轮次（等价于每客户端单独 early stopping）。`run_federated.py` 增加 `--patience/--min-rounds`，四个实验脚本顶部加 `PATIENCE/MIN_ROUNDS` 变量。 | 用户建议：01 实验加 early-stopping，并尽量避免 round 数对结果的影响 | 阶段三自检新增 6 项回归共 53/53 通过：patience=2 在第 3 轮后停、min_rounds 保护、patience=0 跑满预算、local_only 各客户端最佳轮次分别为第 0/1 轮且恢复的状态偏移比值为 2.0。阶段一、阶段二本地回归 PASS。 | 完成 | 推送后在 A6000 复跑阶段三自检。 |
 
 ## 第一步迁移记录（2026-10-10）
 
@@ -608,6 +609,47 @@ bash scripts/federated/02_fedavg_moment.sh 2
 - 冒烟 2（确认脚本变量真的传到了训练里）：`… --clients Client1 --local-max-batches 1 --d-model 64 --n-heads 4 --learning-rate 0.002 --seed 999` → 运行日志显示 `seed: 999`、`模型参数覆盖: {'d_model': 64, 'n_heads': 4}`、`model_name: Transformer`，与脚本顶部变量一致。
 
 顺带修掉一处文档残留：`server_validation_setting1.json` 的 `_scope` 还写着"验证用从零训练的 GraphformerTFCE"，已改为 Transformer。
+
+## 联邦早停机制（2026-10-11）
+
+### 背景
+
+原来 `federated.rounds` 是固定轮数，结果直接依赖这个人为选的数字。联邦学习中与之对应的标准做法是
+**按验证指标停**，而不是跑满预算：
+
+| 机制 | 说明 | 我们的用法 |
+| --- | --- | --- |
+| 全局早停 | 每轮聚合后在客户端验证集上评估全局模型，连续 `patience` 轮无提升就停 | 主机制，`evaluation.patience` |
+| 每客户端早停 | 每个客户端保留自己最好的那一轮 | `local_only`（它本来就是"每客户端一个模型"） |
+| 验证队列 | 只让部分客户端上报验证指标，降低评估开销 | 暂不需要（14 个客户端评估很便宜） |
+| 按目标指标报告 | 报告"到最佳轮次用了多少轮"，让结论不依赖预算 | `rounds_run` / `best.round` / `client_best_rounds` |
+
+### 实现
+
+- `evaluation.patience`（默认 0 = 不早停）、`evaluation.min_rounds`（默认 1，至少跑几轮再看）；
+- 早停判据用与 checkpoint 选择完全相同的 `selection_metric`（默认 `client_macro_f1`），所以
+  "选哪一轮"和"什么时候停"不会互相矛盾；
+- `federated.rounds` 现在是**上限预算**：`summary.json` 里同时给出 `rounds`（预算）、`rounds_run`、
+  `stopped_early`、`best.round`，以及 `local_only` 的 `client_best_rounds`；
+- `local_only` 的 checkpoint 不再是"整体最佳那一轮的所有客户端状态"，而是**每个客户端各自最佳轮次**
+  的状态。这一点很重要：客户端 A 可能第 3 轮最好、客户端 B 第 15 轮最好，取同一个全局轮次会
+  系统性地压低先到峰值的客户端；
+- 运行日志会明确打印早停原因，例如：
+  `[early-stop] 第 12 轮后停止：client_macro_f1 连续 5 轮没有提升（最佳 0.7123 @ 第 7 轮，已跑 13/20 轮）`。
+
+### 新增回归测试（`tests/verify_phase3_federated.py`，共 53 项）
+
+| 检查 | 结果 |
+| --- | --- |
+| `patience=2` 且指标在第 1 轮后走平 | 第 3 轮后停，`rounds_run=4`，`stopped_early=True`，`best.round=1` |
+| `min_rounds=2` 保护 | 至少跑满 2 轮才允许停 |
+| `patience=0` | 跑满预算且不标记早停 |
+| `local_only` 两客户端最佳轮次不同（第 0 / 第 1 轮） | 各自保留自己的最佳轮次；恢复后状态偏移比值为 2.0（桩客户端每轮给参数加 0.01），证明恢复的确实是各自那一轮 |
+
+### 需要确认的参数
+
+四个实验脚本顶部现在有 `ROUNDS`（上限）、`LOCAL_EPOCHS`、`PATIENCE=5`、`MIN_ROUNDS=2`。
+`ROUNDS` 只在"一直有提升"时才会被跑满，所以真正的行为由 `PATIENCE` 决定。
 
 ## 记录规则
 

@@ -51,7 +51,9 @@
   },
   "evaluation": {
     "selection_metric": "client_macro_f1",
-    "greater_is_better": true
+    "greater_is_better": true,
+    "patience": 0,
+    "_note": "门槛只有 1 轮，不涉及早停"
   },
   "output_dir": "outputs/server_validation_setting1",
   "seed": 3407,

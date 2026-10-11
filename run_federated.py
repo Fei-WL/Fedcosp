@@ -74,6 +74,9 @@ def parse_args():
     parser.add_argument("--weight-decay", type=float, default=None, help="覆盖 federated.weight_decay")
     parser.add_argument("--local-max-batches", type=int, default=None,
                         help="仅用于代码门槛自检：限制每轮每客户端的批次数，正式实验必须为 0")
+    # 早停（rounds 是上限预算，连续 patience 轮选择指标没提升就停；0 = 不早停）
+    parser.add_argument("--patience", type=int, default=None, help="覆盖 evaluation.patience")
+    parser.add_argument("--min-rounds", type=int, default=None, help="覆盖 evaluation.min_rounds")
     # 模型
     parser.add_argument("--model", default=None, help="覆盖 model.name，例如 MOMENT / Transformer")
     parser.add_argument("--model-path", default=None, help="覆盖 model.path（MOMENT 权重目录）")
@@ -134,6 +137,13 @@ def build_overrides(args):
         model["params"] = params
 
     overrides = {"federated": federated}
+    evaluation = {}
+    if args.patience is not None:
+        evaluation["patience"] = args.patience
+    if args.min_rounds is not None:
+        evaluation["min_rounds"] = args.min_rounds
+    if evaluation:
+        overrides["evaluation"] = evaluation
     if model:
         overrides["model"] = model
     if args.batch_size is not None or args.num_workers is not None:
@@ -172,6 +182,15 @@ def print_test_report(summary):
           % (aggregated["worst_client_id_f1"], aggregated["worst_client_f1"]))
     print("总样本       : %d（normal %d / fault %d）"
           % (aggregated["samples"], aggregated["normal_support"], aggregated["fault_support"]))
+    print("轮次         : 跑满 %d/%d 轮%s，最佳第 %d 轮（VAL %s = %.4f）"
+          % (summary["rounds_run"], summary["rounds"],
+             "（早停触发）" if summary["stopped_early"] else "",
+             summary["best"]["round"], summary["selection_metric"],
+             summary["best"]["val_%s" % summary["selection_metric"]]))
+    if summary.get("client_best_rounds"):
+        print("各客户端最佳轮次 : %s"
+              % ", ".join("%s@%d" % (client_id, round_idx)
+                          for client_id, round_idx in sorted(summary["client_best_rounds"].items())))
 
 
 def main():

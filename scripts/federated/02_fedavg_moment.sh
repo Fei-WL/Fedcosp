@@ -18,16 +18,18 @@ CONFIG=configs/fedcosp/rotatebearing_setting2.json
 SETTING=Setting2
 
 # ---------------------------------------------------------------- 联邦协议
-# ROUNDS / LOCAL_EPOCHS 为建议值，正式实验计划确认后按需修改
-ALGORITHM=fedavg
+# ROUNDS 是**上限预算**：连续 PATIENCE 轮 VAL 客户端宏平均 macro-F1 没有提升就提前停。
 ROUNDS=20
 LOCAL_EPOCHS=1
+PATIENCE=5
+MIN_ROUNDS=2
 PARTICIPATION=1.0
 BATCH_SIZE=64
 OPTIMIZER=radam
 LR=0.001
 WEIGHT_DECAY=0.0
 SEED=3407
+ALGORITHM=fedavg
 
 # ---------------------------------------------------------------- 模型
 MODEL=MOMENT
@@ -44,6 +46,8 @@ $PYTHON -u run_federated.py \
     --algorithm $ALGORITHM \
     --rounds $ROUNDS \
     --local-epochs $LOCAL_EPOCHS \
+    --patience $PATIENCE \
+    --min-rounds $MIN_ROUNDS \
     --participation $PARTICIPATION \
     --batch-size $BATCH_SIZE \
     --optimizer $OPTIMIZER \

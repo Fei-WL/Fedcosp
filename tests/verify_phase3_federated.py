@@ -276,14 +276,21 @@ def check_participation():
 
 
 class _StubClient(object):
-    """只实现 FederatedServer 需要的方法，用来观察共享状态下发的时机。"""
+    """只实现 FederatedServer 需要的方法。
 
-    def __init__(self, model):
+    ``schedule`` 给出 ``{轮次: VAL macro-F1}``，用来驱动早停与每客户端最佳轮次的判断；
+    每轮训练给参数加 0.01，便于事后用 state_distance 反推“保留的是第几轮的状态”。
+    """
+
+    def __init__(self, model, schedule=None):
         self.model = model
+        self.schedule = dict(schedule or {})
         self.received_none = []
+        self.round = 0
 
     def train_round(self, shared_state, round_idx):
         self.received_none.append(shared_state is None)
+        self.round = round_idx
         with torch.no_grad():
             for parameter in self.model.parameters():
                 parameter.add_(0.01)
@@ -292,17 +299,24 @@ class _StubClient(object):
                 "state": get_trainable_state(self.model)}
 
     def evaluate(self, split):
+        value = float(self.schedule.get(self.round, 0.5))
         return {"client_id": "stub", "split": split, "metrics": {
             "samples": 10, "normal_support": 5, "fault_support": 5, "accuracy": 0.5,
-            "macro_f1": 0.5, "balanced_accuracy": 0.5, "fault_f1": 0.5,
+            "macro_f1": value, "balanced_accuracy": 0.5, "fault_f1": 0.5,
             "fault_precision": 0.5, "fault_recall": 0.5, "roc_auc": 0.5, "loss": 0.5}}
 
 
-def _stub_server(algorithm, model=None):
+def _stub_server(algorithm, schedules=None, rounds=2, patience=0, min_rounds=1, model=None):
+    """构造一个只含桩客户端的 server；``schedules`` 是 ``{client_id: {轮次: macro_f1}}``。"""
     model = model or tiny_model()
-    stub = _StubClient(model)
-    cfg = {"federated": {"algorithm": algorithm, "rounds": 2, "participation": 1.0}, "seed": 1}
-    return FederatedServer(get_trainable_state(model), {"Client1": stub}, cfg), stub
+    schedules = schedules or {"Client1": {}}
+    stubs = {}
+    for offset, client_id in enumerate(sorted(schedules)):
+        stubs[client_id] = _StubClient(model if offset == 0 else tiny_model(),
+                                       schedules[client_id])
+    cfg = {"federated": {"algorithm": algorithm, "rounds": rounds, "participation": 1.0},
+           "evaluation": {"patience": patience, "min_rounds": min_rounds}, "seed": 1}
+    return FederatedServer(get_trainable_state(model), stubs, cfg), stubs
 
 
 # ------------------------------------------------ 7. 算法与共享状态下发
@@ -313,14 +327,16 @@ def check_state_flow():
     # * local_only 之后不再下发，各客户端必须接着自己的权重继续训练，
     #   否则每轮都会被打回初始状态，本地基线退化成“只跑了一轮”。
     for algorithm, expected in (("fedavg", [False, False]), ("local_only", [True, True])):
-        server, stub = _stub_server(algorithm)
+        server, stubs = _stub_server(algorithm)
+        stub = stubs["Client1"]
         server.run_round(0)
         server.run_round(1)
         record("%s 每轮是否重置为共享状态" % algorithm, stub.received_none == expected,
                "收到 None 的轮次 = %s（期望 %s）" % (stub.received_none, expected))
 
     # local_only 的权重必须在两轮之间持续累积（桩客户端每轮给参数加 0.01）
-    server, stub = _stub_server("local_only")
+    server, stubs = _stub_server("local_only")
+    stub = stubs["Client1"]
     initial = get_trainable_state(stub.model)
     server.run_round(0)
     after_first = state_distance(initial, get_trainable_state(stub.model))
@@ -329,15 +345,61 @@ def check_state_flow():
     record("local_only 的偏移在两轮间继续累积", after_second > after_first * 1.5,
            "第一轮后 %.4f → 第二轮后 %.4f" % (after_first, after_second))
 
-    server, _stub = _stub_server("fedavg")
+    server, _stubs = _stub_server("fedavg")
     record("NaN 指标不会被选为最佳", not server._is_better(float("nan"), None))
     record("NaN 不会覆盖已有最佳", not server._is_better(float("nan"), 0.5))
     record("正常指标可以入选", bool(server._is_better(0.5, None)))
 
 
-# ------------------------------------------------------------- 8. 端到端
+# ------------------------------------------------ 8. 早停与每客户端最佳轮次
+def check_early_stopping():
+    print("\n8. 早停与每客户端最佳轮次")
+    plateau = {0: 0.50, 1: 0.60, 2: 0.60, 3: 0.60, 4: 0.60, 5: 0.60, 6: 0.60}
+
+    # patience=2：第 1 轮提升，第 2、3 轮没有提升 → 第 3 轮后停
+    server, _stubs = _stub_server("fedavg", {"Client1": plateau}, rounds=10, patience=2,
+                                  min_rounds=1)
+    summary = server.fit()
+    record("patience=2 在第 3 轮后早停", summary["stopped_early"] and summary["rounds_run"] == 4,
+           "跑了 %d 轮，stopped_early=%s" % (summary["rounds_run"], summary["stopped_early"]))
+    record("最佳轮次记录为第 1 轮", summary["best"]["round"] == 1,
+           "best.round=%s" % summary["best"]["round"])
+
+    # min_rounds 保护：还没到 min_rounds 不允许停
+    server, _stubs = _stub_server("fedavg", {"Client1": {0: 0.50, 1: 0.40, 2: 0.40, 3: 0.40}},
+                                  rounds=4, patience=1, min_rounds=2)
+    summary = server.fit()
+    record("min_rounds=2 时至少跑满 2 轮", summary["rounds_run"] >= 2,
+           "跑了 %d 轮" % summary["rounds_run"])
+
+    # patience=0 表示不早停，跑满预算
+    server, _stubs = _stub_server("fedavg", {"Client1": plateau}, rounds=4, patience=0)
+    summary = server.fit()
+    record("patience=0 跑满预算", summary["rounds_run"] == 4 and not summary["stopped_early"],
+           "跑了 %d/4 轮" % summary["rounds_run"])
+
+    # local_only：两个客户端最佳轮次不同，必须各自保留自己的那一轮
+    schedules = {"Client1": {0: 0.70, 1: 0.55, 2: 0.50},
+                 "Client2": {0: 0.45, 1: 0.65, 2: 0.60}}
+    server, stubs = _stub_server("local_only", schedules, rounds=3, patience=0)
+    initial = dict((client_id, get_trainable_state(stub.model))
+                   for client_id, stub in stubs.items())
+    summary = server.fit()
+    record("local_only 各客户端保留各自最佳轮次",
+           summary["client_best_rounds"] == {"Client1": 0, "Client2": 1},
+           str(summary["client_best_rounds"]))
+
+    # 桩客户端每轮给参数加 0.01，所以恢复到第 0 轮 = 偏移 0.01，第 1 轮 = 偏移 0.02
+    first = state_distance(initial["Client1"], get_trainable_state(stubs["Client1"].model))
+    second = state_distance(initial["Client2"], get_trainable_state(stubs["Client2"].model))
+    ratio = second / first if first else float("inf")
+    record("恢复的确实是各自最佳轮次的状态", abs(ratio - 2.0) < 1e-6,
+           "Client1(第0轮)偏移 %.4f，Client2(第1轮)偏移 %.4f，比值 %.6f" % (first, second, ratio))
+
+
+# ------------------------------------------------------------- 9. 端到端
 def check_end_to_end(cfg, root, base_dir, setting, device, workdir):
-    print("\n8. 端到端（单客户端子集 + 限批次，仅代码门槛）")
+    print("\n9. 端到端（单客户端子集 + 限批次，仅代码门槛）")
     overrides = {
         "federated": {"rounds": 1, "local_epochs": 1, "participation": 1.0,
                       "local_max_batches": 2},
@@ -409,6 +471,7 @@ def main():
     check_metrics()
     check_participation()
     check_state_flow()
+    check_early_stopping()
 
     if not args.skip_end_to_end:
         # 显式建在 outputs/ 下：某些机器（例如 /tmp 写满的 A6000）Python 的临时目录会退回

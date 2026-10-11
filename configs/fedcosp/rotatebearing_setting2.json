@@ -47,9 +47,12 @@
   },
   "evaluation": {
     "selection_metric": "client_macro_f1",
-    "greater_is_better": true
+    "greater_is_better": true,
+    "patience": 5,
+    "min_rounds": 2
   },
   "output_dir": "outputs/rotatebearing_setting2",
   "seed": 3407,
-  "_pending": "federated.rounds、federated.local_epochs、model.revision 必须由正式实验计划填入具体值；null 表示尚未确定，不得当作默认值使用。model.name = MOMENT 的接入需要先落地 models/moment_wrapper.py 并在服务器上钉住 momentfm 版本与权重 revision，当前联邦代码会明确报“未知模型”而不是静默退回其它模型。"
+  "_pending": "federated.rounds 是**轮次上限预算**（早停后通常跑不满），federated.local_epochs 是每轮本地 epoch；两者必须由正式实验计划确认。model.name = MOMENT 需要先落地 models/moment_wrapper.py 与本地权重（已具备）。",
+  "_early_stop": "每轮在全部客户端的 VAL 上算 selection_metric（默认客户端宏平均 macro-F1），连续 patience 轮没有提升就停；local_only 另外按同一指标逐个客户端保留各自最佳轮次。"
 }
