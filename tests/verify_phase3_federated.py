@@ -378,6 +378,17 @@ def check_early_stopping():
     record("patience=0 跑满预算", summary["rounds_run"] == 4 and not summary["stopped_early"],
            "跑了 %d/4 轮" % summary["rounds_run"])
 
+    # local_only 的判停必须"所有客户端都停滞"才触发：
+    # Client1 第 0 轮见顶、Client2 一直涨到第 1 轮；聚合平均在第 1 轮就走平，
+    # 若按聚合判停会在第 2 轮就停，按"全体停滞"判停则要等到第 3 轮后。
+    schedules = {"Client1": {0: 0.90, 1: 0.50, 2: 0.50, 3: 0.50, 4: 0.50, 5: 0.50},
+                 "Client2": {0: 0.30, 1: 0.70, 2: 0.70, 3: 0.70, 4: 0.70, 5: 0.70}}
+    server, _stubs = _stub_server("local_only", schedules, rounds=10, patience=2, min_rounds=1)
+    summary = server.fit()
+    record("local_only 按“全体停滞”判停（不会被平均走平误伤）",
+           summary["stopped_early"] and summary["rounds_run"] == 4,
+           "跑了 %d 轮（按聚合判停会在第 2 轮就停）" % summary["rounds_run"])
+
     # local_only：两个客户端最佳轮次不同，必须各自保留自己的那一轮
     schedules = {"Client1": {0: 0.70, 1: 0.55, 2: 0.50},
                  "Client2": {0: 0.45, 1: 0.65, 2: 0.60}}

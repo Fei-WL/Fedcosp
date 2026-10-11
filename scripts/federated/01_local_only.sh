@@ -21,12 +21,11 @@ CONFIG=${CONFIG:-configs/fedcosp/rotatebearing_setting2.json}
 SETTING=${SETTING:-Setting2}
 
 # ---------------------------------------------------------------- 联邦协议
-# ROUNDS 是**上限预算**：连续 PATIENCE 轮 VAL 客户端宏平均 macro-F1 没有提升就提前停。
-# local_only 另外按同一指标逐个客户端保留各自最佳轮次（等价于每个客户端单独 early stopping）。
-ROUNDS=20
+# ROUNDS 是**上限预算**；早停判据是“全部客户端都各自停滞”（每个客户端保留自己的最佳轮次）。
+ROUNDS=100
 LOCAL_EPOCHS=1
-PATIENCE=5
-MIN_ROUNDS=2
+PATIENCE=10
+MIN_ROUNDS=5
 PARTICIPATION=1.0
 BATCH_SIZE=64
 OPTIMIZER=radam

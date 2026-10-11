@@ -19,10 +19,10 @@ SETTING=Setting2
 
 # ---------------------------------------------------------------- 联邦协议
 # ROUNDS 是**上限预算**：连续 PATIENCE 轮 VAL 客户端宏平均 macro-F1 没有提升就提前停。
-ROUNDS=20
+ROUNDS=100
 LOCAL_EPOCHS=1
-PATIENCE=5
-MIN_ROUNDS=2
+PATIENCE=10
+MIN_ROUNDS=5
 PARTICIPATION=1.0
 ALGORITHM=fedavg
 BATCH_SIZE=32

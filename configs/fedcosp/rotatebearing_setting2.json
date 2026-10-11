@@ -48,8 +48,8 @@
   "evaluation": {
     "selection_metric": "client_macro_f1",
     "greater_is_better": true,
-    "patience": 5,
-    "min_rounds": 2
+    "patience": 10,
+    "min_rounds": 5
   },
   "output_dir": "outputs/rotatebearing_setting2",
   "seed": 3407,
