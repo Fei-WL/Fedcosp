@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# FedCoSP 正式实验 §6 第 3 项：Transformer 从零训练的 FedAvg 对照（完整 Setting2，14 客户端）
+# 用法：bash scripts/federated/03_fedavg_transformer.sh <GPU_ID> [额外参数...]
+#
+# 超参数沿用上游分类脚本（scripts/classification/CWRU_HP0_1024/base/*.sh）里的取值。
+
+export CUDA_VISIBLE_DEVICES=${1:-2}
+shift 2>/dev/null || true
+
+# ---------------------------------------------------------------- 运行环境
+DEFAULT_PY=$HOME/miniconda3/envs/qwen35/bin/python
+PYTHON=${PYTHON:-$([ -x "$DEFAULT_PY" ] && echo "$DEFAULT_PY" || echo python)}
+export TMPDIR=${TMPDIR:-$HOME/tmp}
+mkdir -p "$TMPDIR"
+
+# ---------------------------------------------------------------- 数据
+CONFIG=configs/fedcosp/rotatebearing_setting2.json
+SETTING=Setting2
+
+# ---------------------------------------------------------------- 联邦协议
+ROUNDS=20
+LOCAL_EPOCHS=1
+PARTICIPATION=1.0
+ALGORITHM=fedavg
+BATCH_SIZE=32
+OPTIMIZER=radam
+LR=0.001
+WEIGHT_DECAY=0.0
+SEED=3407
+
+# ---------------------------------------------------------------- 模型
+MODEL=Transformer
+D_MODEL=128
+D_FF=512
+E_LAYERS=3
+N_HEADS=8
+DROPOUT=0.1
+EMBEDDING_POSITION=all
+
+# ---------------------------------------------------------------- 产物
+OUTPUT_DIR=outputs/setting2_fedavg_transformer_seed${SEED}
+
+cd "$(dirname "$0")/../.." || exit 1
+
+$PYTHON -u run_federated.py \
+    --config $CONFIG \
+    --setting $SETTING \
+    --algorithm $ALGORITHM \
+    --rounds $ROUNDS \
+    --local-epochs $LOCAL_EPOCHS \
+    --participation $PARTICIPATION \
+    --batch-size $BATCH_SIZE \
+    --optimizer $OPTIMIZER \
+    --learning-rate $LR \
+    --weight-decay $WEIGHT_DECAY \
+    --seed $SEED \
+    --model $MODEL \
+    --d-model $D_MODEL \
+    --d-ff $D_FF \
+    --e-layers $E_LAYERS \
+    --n-heads $N_HEADS \
+    --dropout $DROPOUT \
+    --embedding-position $EMBEDDING_POSITION \
+    --output-dir $OUTPUT_DIR \
+    "$@"

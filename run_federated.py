@@ -33,26 +33,117 @@ from data_provider.federated_data import load_config  # noqa: E402
 from exp.exp_federated import run_federated  # noqa: E402
 
 
+# 模型超参数：命令行名 -> configs 属性名。
+# 上游分类脚本里那些 `--d_model 128 --e_layers 3` 之类的写法在这里一一对应，
+# 方便把参数直接写在 bash 脚本里。
+MODEL_PARAM_FLAGS = [
+    ("--d-model", "d_model", int),
+    ("--d-ff", "d_ff", int),
+    ("--d-layers", "d_layers", int),
+    ("--e-layers", "e_layers", int),
+    ("--n-heads", "n_heads", int),
+    ("--factor", "factor", int),
+    ("--top-k", "top_k", int),
+    ("--dropout", "dropout", float),
+    ("--embedding-position", "embedding_position", str),
+    ("--activation", "activation", str),
+    ("--moment-train-backbone", "moment_train_backbone", str),
+]
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description="FedCoSP 联邦训练入口")
-    parser.add_argument("--config", required=True, help="联邦配置 JSON")
+    parser.add_argument("--config", required=True, help="联邦配置 JSON（其余参数覆盖其中的同名字段）")
+    # 数据
     parser.add_argument("--root", default=None, help="数据根目录，覆盖配置与环境变量")
     parser.add_argument("--base-dir", default=None, help="数据根下的中间目录，默认 00Base")
     parser.add_argument("--setting", default=None, help="Setting1 / Setting2")
+    parser.add_argument("--clients", default=None, help="逗号分隔的客户端子集，例如 Client1,Client2")
+    # 设备与随机种子
     parser.add_argument("--device", default="auto", help="auto | cpu | cuda | cuda:N")
+    parser.add_argument("--seed", type=int, default=None, help="覆盖顶层 seed")
+    # 联邦算法
+    parser.add_argument("--algorithm", default=None, help="local_only | fedavg | fedprox")
     parser.add_argument("--rounds", type=int, default=None, help="覆盖 federated.rounds")
     parser.add_argument("--local-epochs", type=int, default=None, help="覆盖 federated.local_epochs")
     parser.add_argument("--participation", type=float, default=None,
                         help="覆盖 federated.participation")
-    parser.add_argument("--algorithm", default=None, help="local_only | fedavg | fedprox")
-    parser.add_argument("--model", default=None,
-                        help="覆盖 model.name（同一协议下换模型做对照，例如 CNNLSTM / GraphformerTFCE）")
-    parser.add_argument("--batch-size", type=int, default=None, help="覆盖 dataloader.batch_size")
-    parser.add_argument("--clients", default=None, help="逗号分隔的客户端子集，例如 Client1,Client2")
-    parser.add_argument("--output-dir", default=None, help="产物目录，覆盖配置里的 output_dir")
+    parser.add_argument("--fedprox-mu", type=float, default=None, help="覆盖 federated.fedprox_mu")
+    parser.add_argument("--optimizer", default=None, help="radam | adam | adamw | sgd")
+    parser.add_argument("--learning-rate", type=float, default=None, help="覆盖 federated.learning_rate")
+    parser.add_argument("--weight-decay", type=float, default=None, help="覆盖 federated.weight_decay")
     parser.add_argument("--local-max-batches", type=int, default=None,
                         help="仅用于代码门槛自检：限制每轮每客户端的批次数，正式实验必须为 0")
+    # 模型
+    parser.add_argument("--model", default=None, help="覆盖 model.name，例如 MOMENT / Transformer")
+    parser.add_argument("--model-path", default=None, help="覆盖 model.path（MOMENT 权重目录）")
+    parser.add_argument("--model-param", action="append", default=None, metavar="KEY=VALUE",
+                        help="任意模型参数，可重复，例如 --model-param graph_k=32")
+    # DataLoader
+    parser.add_argument("--batch-size", type=int, default=None, help="覆盖 dataloader.batch_size")
+    parser.add_argument("--num-workers", type=int, default=None, help="覆盖 dataloader.num_workers")
+    # 产物
+    parser.add_argument("--output-dir", default=None, help="产物目录，覆盖配置里的 output_dir")
+
+    for flag, _name, value_type in MODEL_PARAM_FLAGS:
+        parser.add_argument(flag, type=value_type, default=None)
     return parser.parse_args()
+
+
+def _parse_scalar(text):
+    """把 --model-param 的值解析成 int / float / bool / str。"""
+    lowered = text.strip().lower()
+    if lowered in ("true", "false"):
+        return lowered == "true"
+    for cast in (int, float):
+        try:
+            return cast(text)
+        except ValueError:
+            continue
+    return text
+
+
+def build_overrides(args):
+    """把命令行参数整理成 build_experiment 需要的覆盖字典（只带真正给出的项）。"""
+    federated = {}
+    for key, value in (("algorithm", args.algorithm), ("rounds", args.rounds),
+                       ("local_epochs", args.local_epochs), ("participation", args.participation),
+                       ("fedprox_mu", args.fedprox_mu), ("optimizer", args.optimizer),
+                       ("learning_rate", args.learning_rate),
+                       ("weight_decay", args.weight_decay),
+                       ("local_max_batches", args.local_max_batches)):
+        if value is not None:
+            federated[key] = value
+
+    model = {}
+    if args.model is not None:
+        model["name"] = args.model
+    if args.model_path is not None:
+        model["path"] = args.model_path
+    params = {}
+    for flag, name, _value_type in MODEL_PARAM_FLAGS:
+        value = getattr(args, flag[2:].replace("-", "_"))
+        if value is not None:
+            params[name] = value
+    for item in args.model_param or []:
+        if "=" not in item:
+            raise SystemExit("--model-param 需要 KEY=VALUE 形式，收到 %r" % item)
+        key, value = item.split("=", 1)
+        params[key.strip()] = _parse_scalar(value)
+    if params:
+        model["params"] = params
+
+    overrides = {"federated": federated}
+    if model:
+        overrides["model"] = model
+    if args.batch_size is not None or args.num_workers is not None:
+        loader = {}
+        if args.batch_size is not None:
+            loader["batch_size"] = args.batch_size
+        if args.num_workers is not None:
+            loader["num_workers"] = args.num_workers
+        overrides["dataloader"] = loader
+    return overrides
 
 
 def print_test_report(summary):
@@ -86,20 +177,10 @@ def print_test_report(summary):
 def main():
     args = parse_args()
     cfg = load_config(args.config)
-
-    federated_overrides = {}
-    for key, value in (("rounds", args.rounds), ("local_epochs", args.local_epochs),
-                       ("participation", args.participation), ("algorithm", args.algorithm),
-                       ("local_max_batches", args.local_max_batches)):
-        if value is not None:
-            federated_overrides[key] = value
-    overrides = {"federated": federated_overrides}
-    if args.batch_size is not None:
-        overrides["dataloader"] = {"batch_size": args.batch_size}
-    if args.model is not None:
-        overrides["model"] = {"name": args.model}
-
-    clients = [name.strip() for name in args.clients.split(",")] if args.clients else None
+    if args.seed is not None:
+        cfg["seed"] = args.seed
+    overrides = build_overrides(args)
+    clients = [name.strip() for name in args.clients.split(",") if name.strip()] if args.clients else None
 
     summary, meta = run_federated(
         cfg, root=args.root, base_dir=args.base_dir, setting=args.setting,

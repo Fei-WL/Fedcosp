@@ -23,6 +23,7 @@
 | 2026-10-11 | MOMENT 服务器验证 | 权重复制到项目内 `pretrained/MOMENT-1-base`；qwen35 环境补齐 einops / reformer-pytorch / sktime / patool / scikit-learn / scipy / matplotlib；`tests/verify_moment_backbone.py` 自检 13/13 通过；三轮验收在 qwen35 下复跑全部 PASS；方案 §3 门槛用新对照模型 Transformer 重跑，退出码 0。 | 提交 `ae6fe9a`、服务器 `/home/fwl/Project/fedcosp` | 自检发现并修掉一个真问题：MOMENT 的 `position_embedding.pe` 是冻结浮点 buffer，原聚合规则会把 3.8M 参数每轮送进通信；改为只收 BatchNorm 统计量后，共享状态只剩线性头 1,538 个参数。 | 完成 | 填正式实验的 rounds/local_epochs，跑 MOMENT 与 Transformer 的对照。 |
 | 2026-10-11 | 缺陷修复 | 修三个问题：`local_only` 每轮被重新拉回初始共享状态；每轮日志把聚合值当成每个客户端自己的 macro-F1；选择指标为 NaN 时会被选为最佳且之后无法更新。另补每客户端 VAL 指标与 `config_effective.json` 落盘，删掉两处死代码。 | 代码复查 + 固定种子探针 | `local_only` 探针：修复前固定种子下 3 轮的 train_loss 与 VAL 完全相同（0.6536935270 / 0.4392333688），修复后 0.6537→0.5825→0.5318、VAL 0.439→0.588→0.662；第三阶段自检新增 6 项回归共 43/43 通过；三个阶段脚本本地退出码全 0。 | 完成 | 推送后在 A6000 复跑三个阶段验收与 §3 门槛。 |
 | 2026-10-11 | 复查修复与重构 | 修两项 P2：`fedavg` 会受非零 `fedprox_mu` 影响（client.py）；最差客户端未与 NaN 过滤保持一致（metrics.py）。重构：所有客户端共享同一份冻结骨干，`FederatedServer` 改为只接收 `initial_state`、不再持有模型实例，装配完成后释放初始模型。 | 复查意见（两项 P2 + MOMENT 显存建议） | 本地：阶段一 PASS、阶段二 PASS、阶段三 47/47 PASS（新增 4 项行为回归：fedavg 更新量与 mu 无关、fedprox 有差异、NaN 同时退出宏平均与最差客户端统计）。 | 完成 | 推送后在 A6000 复验并确认显存收益。 |
+| 2026-10-11 | 训练入口 | `run_federated.py` 扩展命令行：补齐模型超参数（`--d-model/--d-ff/--e-layers/--n-heads/--dropout/--embedding-position/--activation/--model-param`）、`--seed/--fedprox-mu/--optimizer/--learning-rate/--weight-decay/--num-workers/--model-path`。新增 `scripts/federated/` 五个 bash 启动脚本，参数写法与上游 Graphformer.sh 一致。 | 用户要求沿用上游 bash 脚本的启动方式 | 本地冒烟：`--d-model 32 --e-layers 1 --seed 123` 等覆盖全部正确落入 `config_effective.json`，单轮训练跑通。 | 完成 | 服务器上做 `bash -n` 语法检查与脚本冒烟。 |
 
 ## 第一步迁移记录（2026-10-10）
 
@@ -561,6 +562,44 @@ fedprox mu=5           更新量 L2 距离 0.2857      ← 近端项确实生效
 
 VAL 宏平均 macro-F1 0.5781；TEST 客户端宏平均 macro-F1 0.5781、balanced accuracy 0.5766、
 fault F1 0.8605、AUC 0.6112，最差客户端 Client4（0.3411）。
+
+## 联邦训练入口与启动脚本（2026-10-11）
+
+### 两种等价用法
+
+```bash
+# 1) 直接用 JSON 配置 + 命令行覆盖
+python -u run_federated.py --config configs/fedcosp/rotatebearing_setting2.json \
+    --algorithm fedavg --rounds 20 --local-epochs 1 --model MOMENT \
+    --model-path ~/Project/fedcosp/pretrained/MOMENT-1-base
+
+# 2) 用 bash 脚本（参数写在脚本顶部，和上游 Graphformer.sh 一样）
+bash scripts/federated/02_fedavg_moment.sh 2
+```
+
+参数优先级：命令行 > 环境变量 `FEDCOSP_DATA_ROOT` > JSON 配置。实际生效的整份配置会写成
+`config_effective.json` 与结果放在同一目录，事后可直接复现。
+
+### 新增脚本（`scripts/federated/`，按方案 §6 的顺序编号）
+
+| 脚本 | 用途 | 关键参数 |
+| --- | --- | --- |
+| `00_server_validation.sh` | 方案 §3 步骤 3 的一轮一 epoch 代码门槛 | Setting1、5 客户端、rounds 1、epochs 1、Transformer |
+| `01_local_only.sh` | §6 第 1 项：每客户端 local-only 基线 | Setting2、MOMENT、rounds 20、epochs 1、不聚合 |
+| `02_fedavg_moment.sh` | §6 第 2 项：MOMENT-1-base + FedAvg | Setting2、14 客户端、rounds 20、epochs 1 |
+| `03_fedavg_transformer.sh` | §6 第 3 项：Transformer 从零训练对照 | Setting2、d_model 128 / d_ff 512 / e_layers 3、batch 32 |
+| `04_fedprox_moment.sh` | §6 第 4 项：FedProx | 与 02 同参，只改算法与 `MU` |
+
+约定：
+
+- 第一个位置参数是 GPU 编号（`export CUDA_VISIBLE_DEVICES=$1`），与上游脚本一致；其后所有参数原样透传给
+  `run_federated.py`，例如 `bash scripts/federated/03_fedavg_transformer.sh 2 --rounds 2 --clients Client1,Client2`；
+- 脚本自动 `cd` 到仓库根目录，可在任意路径下调用；
+- `PYTHON` 默认取 `~/miniconda3/envs/qwen35/bin/python`（A6000 上的项目环境），可用环境变量覆盖；
+- 自动 `export TMPDIR=${TMPDIR:-$HOME/tmp}` 并建目录，避开 A6000 写满的 `/tmp`；
+- `ROUNDS` / `LOCAL_EPOCHS` 目前是建议值（20 / 1），正式实验计划确认后改脚本顶部的变量即可。
+
+方案 §8 的目录树已补上 `scripts/federated/`。
 
 ## 记录规则
 

@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# FedCoSP 正式实验 §6 第 2 项：MOMENT-1-base + FedAvg 二分类基线（完整 Setting2，14 客户端）
+# 用法：bash scripts/federated/02_fedavg_moment.sh <GPU_ID> [额外参数...]
+#
+# 骨干冻结在 embedding 模式，服务器只聚合线性头（每客户端 1,538 个参数）。
+
+export CUDA_VISIBLE_DEVICES=${1:-2}
+shift 2>/dev/null || true
+
+# ---------------------------------------------------------------- 运行环境
+DEFAULT_PY=$HOME/miniconda3/envs/qwen35/bin/python
+PYTHON=${PYTHON:-$([ -x "$DEFAULT_PY" ] && echo "$DEFAULT_PY" || echo python)}
+export TMPDIR=${TMPDIR:-$HOME/tmp}
+mkdir -p "$TMPDIR"
+
+# ---------------------------------------------------------------- 数据
+CONFIG=configs/fedcosp/rotatebearing_setting2.json
+SETTING=Setting2
+
+# ---------------------------------------------------------------- 联邦协议
+# ROUNDS / LOCAL_EPOCHS 为建议值，正式实验计划确认后按需修改
+ALGORITHM=fedavg
+ROUNDS=20
+LOCAL_EPOCHS=1
+PARTICIPATION=1.0
+BATCH_SIZE=64
+OPTIMIZER=radam
+LR=0.001
+WEIGHT_DECAY=0.0
+SEED=3407
+
+# ---------------------------------------------------------------- 模型
+MODEL=MOMENT
+MODEL_PATH=$HOME/Project/fedcosp/pretrained/MOMENT-1-base
+
+# ---------------------------------------------------------------- 产物
+OUTPUT_DIR=outputs/setting2_fedavg_moment_seed${SEED}
+
+cd "$(dirname "$0")/../.." || exit 1
+
+$PYTHON -u run_federated.py \
+    --config $CONFIG \
+    --setting $SETTING \
+    --algorithm $ALGORITHM \
+    --rounds $ROUNDS \
+    --local-epochs $LOCAL_EPOCHS \
+    --participation $PARTICIPATION \
+    --batch-size $BATCH_SIZE \
+    --optimizer $OPTIMIZER \
+    --learning-rate $LR \
+    --weight-decay $WEIGHT_DECAY \
+    --seed $SEED \
+    --model $MODEL \
+    --model-path $MODEL_PATH \
+    --output-dir $OUTPUT_DIR \
+    "$@"

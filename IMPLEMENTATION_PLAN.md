@@ -231,9 +231,14 @@ FedCoSP/
 ├── configs/fedcosp/
 │   ├── rotatebearing_setting2.json       # 正式实验配置
 │   └── server_validation_setting1.json   # 服务器一轮一 epoch 验证配置
+├── scripts/federated/               # 联邦实验启动脚本（bash，参数写在脚本顶部）
 ├── tests/
 └── outputs/                         # 日志、checkpoint、实验结果；不纳入迁移源
 ```
+
+启动脚本与 JSON 配置的关系：JSON 是基线配置，bash 脚本把本轮要用的参数以 `--flag $变量` 的形式传给
+`run_federated.py`；实际生效的配置会写成 `config_effective.json` 与结果放在一起。参数优先级为
+命令行 > 环境变量 `FEDCOSP_DATA_ROOT` > JSON 配置。
 
 联邦配置使用 JSON，至少包含：
 
