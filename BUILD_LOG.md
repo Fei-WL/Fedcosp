@@ -9,6 +9,7 @@
 | 2026-10-10 | 环境调整 | 删除项目内 `.venv`，改用本机 base Anaconda `D:\Python\Anaconda\python.exe`（torch 2.3.1+cpu）；把 einops / reformer-pytorch / sktime / patool 装进 base 环境，未改动任何已装版本；在 base 环境重跑导入验收。 | 实施确认：直接用本地 torch，本机不做训练，正式运行在部署机 | 重跑结果与首轮一致：94/94 字节一致、模块导入 89/92、分类入口闭包全部成功、5 个模型 `[8,1024,1]`→`[8,2]`、`import run` 仍失败。自检以 `PYTHONDONTWRITEBYTECODE=1` 运行，项目内无 `__pycache__`。 | 完成 | 更新 `MIGRATION_MANIFEST.json` 的环境段与校验值。 |
 | 2026-10-11 | 方案 | 增加固定的本地—Git—服务器验证流程：服务器 A6000、项目 `/home/fwl/Project/fedcosp`、数据 `/home/fwl/Project/dataset/RotateBearing`；每轮使用 Setting1 的 5 客户端，运行 1 个全局轮次和每客户端 1 个本地 epoch。 | 用户提供的服务器与同步约束 | 仅更新方案与日志；未连接服务器、未推送代码、未拉取代码、未运行训练。 | 完成 | 后续代码修改按新三步流程验证。 |
 | 2026-10-11 | Git 同步 | 本地 origin 从 HTTPS 改为 SSH；修正本日志中 `MIGRATION_MANIFEST.json` 的校验值为仓库 LF 版本；提交并推送方案更新与日志修正。 | 方案 §3 本地—Git—服务器三步流程 | 本地 SSH 认证与 `git ls-remote` 通过；提交推送后由 A6000 执行 `git pull --ff-only`。 | 完成 | 按方案 §3 步骤 3 在 A6000 上验证第一阶段代码。 |
+| 2026-10-11 | 第一阶段验收 | 新增 `tests/verify_phase1_migration.py`：迁移清单 SHA-256/blob 追溯、迁移模块导入与分类入口闭包、`[B,L,C]`+padding_mask→`[B,K]` 协议自检；本地（base Anaconda，CPU）先跑通。 | 方案 §4 第一步迁移完成条件、§3 三步流程 | 本地：94/94 校验通过、导入 89/92（3 个已知缺口）、闭包全通过、5 个模型 `[8,1024,1]`→`[8,2]`，VERDICT: PASS。工程自检，不含数据与训练。 | 完成 | 推送后在 A6000 的 conda torch 环境复跑。 |
 
 ## 第一步迁移记录（2026-10-10）
 
