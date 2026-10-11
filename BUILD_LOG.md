@@ -14,6 +14,7 @@
 | 2026-10-11 | 环境告警 | 检查服务器磁盘时发现根分区 `/dev/nvme1n1p2` 已 100% 占用（1.9T 用满、可用 0），`/tmp` 位于该分区，写日志即报 `No space left on device`。 | `df -h`、验证脚本执行时的 tee 报错 | 项目目录与数据在 `/home`（剩 1.3T）不受影响；未清理任何文件，未判断归属。 | 待处理 | 需要用户确认后再清理或迁移 `/tmp`。 |
 | 2026-10-11 | 第二步数据读取 | 新增 `data_provider/federated_dataset.py`、`data_provider/federated_data.py`、`data_provider/dataset_audit.py`、`configs/fedcosp/rotatebearing_setting2.json`、`configs/fedcosp/server_validation_setting1.json`、`tests/verify_phase2_data.py`；`.gitignore` 改为忽略字节码与模型权重（`*.pt`/`*.pth`/`*.ckpt`），结果文件保持可同步。 | `DATASET_AUDIT_ROTATEBEARING.md` 的布局与标签映射、`E:\Code\RotateBearing\00Base` 实数据 | 本地只读验收 Setting2 与 Setting1 均 PASS：客户端数、三个 split 样本数、TRAIN normal/fault 与审计文档完全一致；14 个客户端全量遍历，语义标签一致、VAL/TEST 顺序可复现、数据目录 140 个文件零变化。 | 完成 | 推送后在 A6000 用真实数据复跑两个 setting。 |
 | 2026-10-11 | run.py 补完 | 保留并把 `run.py` 的分类化改动补完：删除 6 个未迁移的非分类 exp import，任务分发固定为 `Exp = Exp_Classification`；`MIGRATION_MANIFEST.json` 新增 `deviations` 段记录迁移后的有意改动，第一阶段验收脚本对 `deviations` 中的路径改按 `current` 校验。 | 用户对 `run.py` 的改动与“保留并补完”的确认 | `import run` 由失败转为成功；第一阶段验收脚本本地重跑 VERDICT: PASS（清单校验通过、来源提交比对仍用迁移记录、分类入口闭包与形状自检不变）。 | 完成 | 与第二步一并推送并在服务器复跑。 |
+| 2026-10-11 | 环境告警 | 实测根分区写满对实验的影响：`/tmp` 无法写入内容（`head -c 4096 > /tmp/x` 报 ENOSPC），但 Python 的 `tempfile` 会自动改用 `/home/fwl`，4 KiB 写入与 `torch.save` 均成功。 | A6000 上的写入探测（shell 重定向、`tempfile.gettempdir()`、`torch.save`） | 数据、代码、checkpoint、HF/torch/CUDA 缓存与 DataLoader 共享内存都在 `/home` 或 `/dev/shm`，正式实验的 Python 路径不受影响；风险只在显式写 `/tmp` 的场景。 | 已定位 | 训练命令统一 `export TMPDIR=/home/fwl/tmp`，日志不写 `/tmp`。 |
 
 ## 第一步迁移记录（2026-10-10）
 
@@ -218,6 +219,40 @@ current   : 14,471 字节，sha256 fda45981…455e，blob 00708b9b…adae
 
 1. 服务器根分区 `/dev/nvme1n1p2` 仍 100% 占用（见上）。
 2. `dataset.root` 与机器绑定，本地复跑必须用 `--root` 或 `FEDCOSP_DATA_ROOT` 覆盖。
+
+## 服务器临时目录与磁盘影响评估（2026-10-11）
+
+起因：根分区 `/dev/nvme1n1p2`（挂载 `/`）100% 占用，`/tmp` 在其上。实测结论如下，用于判断是否影响正式实验。
+
+### 实测结果
+
+| 探测 | 结果 |
+| --- | --- |
+| `head -c 4096 /dev/zero > /tmp/x` | **失败**：`No space left on device`（0 字节文件能建，写内容不行） |
+| `tempfile.gettempdir()`（TMPDIR 未设置） | **`/home/fwl`** —— Python 会挑第一个能真正写入内容的候选目录，`/tmp` 被跳过 |
+| 4 KiB 临时文件写入 + `torch.save` | 均成功（落在 `/home/fwl`） |
+| `TMPDIR=/home/fwl/tmp` 显式指定 | 同样成功，行为一致 |
+
+### 正式实验各环节的落盘位置
+
+| 内容 | 位置 | 是否受影响 |
+| --- | --- | --- |
+| 数据集 | `/home/fwl/Project/dataset/RotateBearing` | 否 |
+| 代码与 checkpoint/日志 | `/home/fwl/Project/fedcosp`（`outputs/`） | 否 |
+| HuggingFace 权重缓存 | `~/.cache/huggingface`（`HF_HOME` 未设置时的默认值） | 否 |
+| torch hub / CUDA 计算缓存 | `~/.cache/torch`、`~/.nv` | 否 |
+| DataLoader 多进程共享内存 | `/dev/shm`（63G，已用 1%） | 否 |
+| Python `tempfile` | 实测解析到 `/home/fwl` | 否 |
+
+### 结论与操作要求
+
+正式实验的 Python 路径不受影响。真正会踩坑的只有“显式写 `/tmp`”的场景：
+
+1. shell 重定向与 `tee` 不要写 `/tmp`（本轮第一阶段验证就踩过一次），日志写到项目目录下的 `outputs/`。
+2. 少数硬编码 `/tmp` 的工具需要单独指定目录，例如 `torch.compile` 的 inductor 缓存（`TORCHINDUCTOR_CACHE_DIR`）；当前方案不使用 `torch.compile`。
+3. 统一保险做法：训练命令前 `export TMPDIR=/home/fwl/tmp`（该目录已创建）。
+
+根分区写满本身仍未处理，占用方是其他用户的数据（`/yxstar_data` 546G、`/workspace/ckpt` 427G），需要管理员介入；它与 `/home` 是不同分区，互不影响。
 
 ## 记录规则
 
