@@ -26,6 +26,7 @@ MIN_ROUNDS=5
 PARTICIPATION=1.0
 ALGORITHM=fedavg
 BATCH_SIZE=32
+NUM_WORKERS=4
 OPTIMIZER=radam
 LR=0.001
 WEIGHT_DECAY=0.0
@@ -55,6 +56,7 @@ $PYTHON -u run_federated.py \
     --min-rounds $MIN_ROUNDS \
     --participation $PARTICIPATION \
     --batch-size $BATCH_SIZE \
+    --num-workers $NUM_WORKERS \
     --optimizer $OPTIMIZER \
     --learning-rate $LR \
     --weight-decay $WEIGHT_DECAY \
