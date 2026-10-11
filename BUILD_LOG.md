@@ -537,6 +537,31 @@ fedprox mu=5           更新量 L2 距离 0.2857      ← 近端项确实生效
 
 阶段一 PASS、阶段二 PASS、阶段三 47/47 PASS（退出码全 0）。
 
+### 服务器复验（提交 `5ebc3fe`，qwen35 环境）
+
+| 项 | 结果 |
+| --- | --- |
+| `tests/verify_phase1_migration.py` | VERDICT: PASS，退出码 0 |
+| `tests/verify_phase3_federated.py` | 47/47 通过，退出码 0 |
+| `tests/verify_moment_backbone.py`（14 个 Setting2 客户端） | 21/21 通过，退出码 0 |
+| 方案 §3 门槛（Transformer，完整 Setting1） | 退出码 0，5/5 客户端，5 个产物写出（含 `config_effective.json`） |
+
+### 显存实测
+
+用全部 14 个 Setting2 客户端装配 MOMENT 实验（只装配、不训练）：
+
+```text
+显存：已分配 0.43 GiB，预留 0.48 GiB（14 个客户端共享同一份骨干）
+```
+
+0.43 GiB 正好等于一份 MOMENT-1-base 的权重（109,635,456 参数 × 4 字节 ≈ 438 MB）。重构前是
+14 份客户端副本 + 1 份 server `global_model` ≈ 15 × 0.41 GiB ≈ 6.2 GiB，现在只剩 1 份。
+
+### 本轮 §3 门槛数据（仍是门槛，不作为实验结果）
+
+VAL 宏平均 macro-F1 0.5781；TEST 客户端宏平均 macro-F1 0.5781、balanced accuracy 0.5766、
+fault F1 0.8605、AUC 0.6112，最差客户端 Client4（0.3411）。
+
 ## 记录规则
 
 - 迁移记录必须给出来源提交、来源相对路径、目标相对路径和文件校验值。
