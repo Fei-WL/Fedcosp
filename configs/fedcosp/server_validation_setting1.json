@@ -1,6 +1,6 @@
 {
   "_comment": "服务器一轮一 epoch 验证配置（IMPLEMENTATION_PLAN.md §3 步骤 3）。只用于代码门槛验证，不产生实验结果。",
-  "_scope": "相对正式配置只改动：dataset.root/base_dir/setting（数据路径与 Setting1）、federated.rounds、federated.local_epochs、federated.participation、output_dir。正式 Setting2 的轮数、epoch、随机种子和结果配置不受本文件影响。",
+  "_scope": "相对正式配置只改动：数据集路径与 Setting1、model（验证用从零训练的 GraphformerTFCE）、federated.rounds/local_epochs/participation、output_dir。正式 Setting2 的轮数、epoch、随机种子和结果配置不受本文件影响。",
   "dataset": {
     "root": "/home/fwl/Project/dataset/RotateBearing",
     "base_dir": "00Base",
@@ -19,8 +19,25 @@
       "4": 1
     }
   },
+  "model": {
+    "name": "GraphformerTFCE",
+    "params": {
+      "d_model": 128,
+      "d_ff": 512,
+      "e_layers": 3,
+      "n_heads": 8,
+      "dropout": 0.1,
+      "embedding_position": "multiscale_tf",
+      "graph_k": 64,
+      "use_gnn": 1,
+      "use_dynamic": 1,
+      "fixed_k": 32,
+      "use_cl": false
+    },
+    "_params_note": "取自上游 scripts/classification/CWRU_HP0_1024/base/Graphformer.sh（d_model 128 / d_ff 512 / e_layers 3 / top_k 3 / graph_k 64 / dropout 0.1 / multiscale_tf）；use_cl 改为 false，让模型只输出分类 logits，联邦基线不叠加对比学习项。"
+  },
   "dataloader": {
-    "batch_size": 64,
+    "batch_size": 32,
     "num_workers": 0,
     "pin_memory": false,
     "drop_last": false
@@ -29,9 +46,18 @@
     "algorithm": "fedavg",
     "rounds": 1,
     "local_epochs": 1,
-    "participation": 1.0
+    "participation": 1.0,
+    "optimizer": "radam",
+    "learning_rate": 0.001,
+    "weight_decay": 0.0,
+    "fedprox_mu": 0.0,
+    "local_max_batches": 0
+  },
+  "evaluation": {
+    "selection_metric": "client_macro_f1",
+    "greater_is_better": true
   },
   "output_dir": "outputs/server_validation_setting1",
   "seed": 3407,
-  "_note": "validation-only：5 个客户端、1 个全局轮次、每客户端 1 个本地 epoch；验证输出写在 output_dir。"
+  "_note": "validation-only：5 个客户端、1 个全局轮次、每客户端 1 个本地 epoch、全参与；产物写在 output_dir，best.pt 不进仓库。"
 }

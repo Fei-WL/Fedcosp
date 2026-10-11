@@ -1,0 +1,220 @@
+"""联邦服务器：广播、轮次调度、聚合与 checkpoint。
+
+轮次流程（``run_round``）：
+
+1. 按 ``federated.participation`` 选出本轮参与的客户端（1.0 表示全部参与；
+   小于 1 时用 ``seed + round`` 做可复现的抽样）；
+2. 把当前共享状态下发给参与客户端，各自跑 :meth:`FederatedClient.train_round`；
+3. ``fedavg`` / ``fedprox`` 按 TRAIN 样本数加权聚合，并把新状态下发给**全部**客户端
+   （未参与的客户端也拿到同一个全局模型）；``local_only`` 不做聚合，各客户端继续本地训练；
+4. 在 VAL 上评估全部客户端，按 ``evaluation.selection_metric``（默认客户端宏平均
+   macro-F1）决定是否更新最佳 checkpoint；
+5. TEST 只在 :meth:`fit` 的最后、用最佳状态评估一次。
+
+checkpoint 里的共享状态是 CPU 张量字典，保存路径由调用方给出。
+"""
+
+import json
+import os
+import random
+
+import torch
+
+from federated.aggregation import fedavg, get_trainable_state, load_trainable_state
+from federated.metrics import aggregate_client_metrics
+
+SUPPORTED_ALGORITHMS = ("local_only", "fedavg", "fedprox")
+
+
+class FederatedServer(object):
+    def __init__(self, global_model, clients, cfg):
+        self.global_model = global_model
+        self.clients = clients
+        self.cfg = cfg
+
+        federated = cfg.get("federated", {})
+        self.algorithm = str(federated.get("algorithm", "fedavg")).lower()
+        if self.algorithm not in SUPPORTED_ALGORITHMS:
+            raise ValueError("不支持的算法 %r，可选：%s" % (self.algorithm, SUPPORTED_ALGORITHMS))
+        self.rounds = int(federated.get("rounds", 0))
+        self.participation = float(federated.get("participation", 1.0))
+        if self.rounds <= 0:
+            raise ValueError("federated.rounds 必须为正整数，当前为 %s" % federated.get("rounds"))
+        if not 0.0 < self.participation <= 1.0:
+            raise ValueError("federated.participation 必须落在 (0, 1]，当前为 %s" % self.participation)
+
+        evaluation = cfg.get("evaluation", {})
+        self.selection_metric = str(evaluation.get("selection_metric", "client_macro_f1"))
+        self.selection_greater_is_better = bool(evaluation.get("greater_is_better", True))
+        self.output_dir = cfg.get("output_dir")
+        self.seed = cfg.get("seed")
+
+        self.global_state = get_trainable_state(global_model)
+        self.history = []
+        self.best = None
+        self.log_lines = []
+
+        # 所有客户端都从同一个初始状态起步（local_only 也依赖这一步保证起点一致）
+        self._broadcast(self.global_state)
+
+    # ------------------------------------------------------------------ 工具
+    def log(self, message):
+        print(message, flush=True)
+        self.log_lines.append(message)
+
+    def _broadcast(self, state):
+        for client in self.clients.values():
+            load_trainable_state(client.model, state)
+
+    def participants(self, round_idx):
+        """选出本轮参与的客户端；参与率小于 1 时用 ``seed + round`` 做可复现抽样。"""
+        client_ids = sorted(self.clients)
+        count = int(round(self.participation * len(client_ids)))
+        count = max(1, min(len(client_ids), count))
+        if count == len(client_ids):
+            return client_ids
+        rng = random.Random((int(self.seed) if self.seed is not None else 0) + int(round_idx))
+        return sorted(rng.sample(client_ids, count))
+
+    def evaluate_clients(self, split):
+        """评估全部客户端，返回 ``(per_client_metrics, summary)``。"""
+        per_client = {}
+        for client_id in sorted(self.clients):
+            result = self.clients[client_id].evaluate(split)
+            per_client[client_id] = result["metrics"]
+        return per_client, aggregate_client_metrics(per_client)
+
+    def _is_better(self, value, reference):
+        if reference is None:
+            return True
+        if isinstance(value, float) and value != value:      # nan 永不入选
+            return False
+        return value > reference if self.selection_greater_is_better else value < reference
+
+    def _snapshot(self):
+        """当前“最佳模型”的快照：fedavg/local_only 统一按客户端状态保存。"""
+        if self.algorithm == "local_only":
+            return {"client_states": dict(
+                (client_id, get_trainable_state(client.model))
+                for client_id, client in self.clients.items())}
+        return {"global_state": self.global_state}
+
+    def _restore(self, snapshot):
+        if "client_states" in snapshot:
+            for client_id, state in snapshot["client_states"].items():
+                load_trainable_state(self.clients[client_id].model, state)
+        else:
+            self.global_state = snapshot["global_state"]
+            self._broadcast(self.global_state)
+
+    # ------------------------------------------------------------------ 训练
+    def run_round(self, round_idx):
+        """跑一轮联邦训练并返回该轮的记录（可 JSON 序列化）。"""
+        selected = self.participants(round_idx)
+        results = []
+        for client_id in selected:
+            result = self.clients[client_id].train_round(self.global_state, round_idx)
+            results.append(result)
+
+        trained_samples = sum(item["trained_samples"] for item in results)
+        train_loss = sum(item["train_loss"] * item["trained_samples"] for item in results)
+        train_loss = train_loss / float(trained_samples) if trained_samples else float("nan")
+
+        if self.algorithm in ("fedavg", "fedprox"):
+            states = [item["state"] for item in results]
+            weights = [item["num_examples"] for item in results]
+            self.global_state = fedavg(states, weights)
+            self._broadcast(self.global_state)
+        # local_only：不聚合，各客户端保留自己的参数
+
+        _per_client, summary = self.evaluate_clients("val")
+        metric = summary.get(self.selection_metric)
+        if metric is None:
+            raise KeyError("VAL 汇总里没有选择指标 %r，可用键：%s"
+                           % (self.selection_metric, sorted(summary)))
+        improved = self._is_better(metric, self.best["metric"] if self.best else None)
+        if improved:
+            self.best = {"round": int(round_idx), "metric": float(metric),
+                         "snapshot": self._snapshot()}
+
+        record = {
+            "round": int(round_idx),
+            "algorithm": self.algorithm,
+            "participants": selected,
+            "num_participants": len(selected),
+            "trained_samples": int(trained_samples),
+            "train_loss": float(train_loss),
+            "val": summary,
+            "selection_metric": self.selection_metric,
+            "selection_value": float(metric),
+            "is_best": bool(improved),
+        }
+        self.history.append(record)
+
+        self.log("[round %d] 参与者 %d/%d  训练样本 %d  train_loss %.4f  %s %.4f%s"
+                 % (round_idx, len(selected), len(self.clients), trained_samples, train_loss,
+                    self.selection_metric, metric, "  <- best" if improved else ""))
+        self.log("           客户端 macro-F1: %s"
+                 % ", ".join("%s=%.4f" % (cid, summary.get("client_macro_f1", float("nan")))
+                             for cid in sorted(self.clients)))
+        return record
+
+    def fit(self):
+        """跑满 ``federated.rounds`` 轮，最后用最佳状态评估 TEST。"""
+        self.log("算法 %s，轮次 %d，参与率 %.2f，客户端 %d 个，选择指标 %s"
+                 % (self.algorithm, self.rounds, self.participation,
+                    len(self.clients), self.selection_metric))
+        for round_idx in range(self.rounds):
+            self.run_round(round_idx)
+
+        if self.best is None:
+            raise RuntimeError("没有产生任何最佳 checkpoint，检查选择指标 %s" % self.selection_metric)
+        self._restore(self.best["snapshot"])
+
+        test_per_client, test_summary = self.evaluate_clients("test")
+        self.log("[final] 用第 %d 轮的最佳状态评估 TEST：%s %.4f，worst client %.4f"
+                 % (self.best["round"], self.selection_metric, self.best["metric"],
+                    test_summary.get("worst_client_f1", float("nan"))))
+
+        return {
+            "algorithm": self.algorithm,
+            "rounds": self.rounds,
+            "participation": self.participation,
+            "num_clients": len(self.clients),
+            "selection_metric": self.selection_metric,
+            "best": {"round": self.best["round"], "val_%s" % self.selection_metric:
+                     self.best["metric"]},
+            "val_scores": [{"round": item["round"],
+                            "value": item["selection_value"],
+                            "is_best": item["is_best"]} for item in self.history],
+            "test_per_client": test_per_client,
+            "test_summary": test_summary,
+            "train_loss_per_round": [{"round": item["round"], "train_loss": item["train_loss"]}
+                                     for item in self.history],
+        }
+
+    # -------------------------------------------------------------- 持久化
+    def save_checkpoint(self, path, extra=None):
+        """保存最佳共享状态；``*.pt`` 已被 .gitignore 排除，不会进仓库。"""
+        directory = os.path.dirname(os.path.abspath(path))
+        if directory and not os.path.isdir(directory):
+            os.makedirs(directory)
+        payload = {
+            "algorithm": self.algorithm,
+            "round": self.best["round"] if self.best else None,
+            "selection_metric": self.selection_metric,
+            "selection_value": self.best["metric"] if self.best else None,
+        }
+        payload.update(self.best["snapshot"] if self.best else {})
+        if extra:
+            payload.update(extra)
+        torch.save(payload, path)
+        return path
+
+    def save_history(self, path):
+        directory = os.path.dirname(os.path.abspath(path))
+        if directory and not os.path.isdir(directory):
+            os.makedirs(directory)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(self.history, handle, ensure_ascii=False, indent=2)
+        return path

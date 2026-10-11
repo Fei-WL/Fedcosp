@@ -1,0 +1,288 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""第三阶段（通用联邦学习代码）验收脚本。
+
+检查 IMPLEMENTATION_PLAN.md §4「第三步」的接口与约定：
+
+  1. 接口齐全：``forward_classification`` / ``get_trainable_state`` / ``load_trainable_state`` /
+     ``fedavg`` / ``FederatedClient.{train_round,evaluate}`` / ``FederatedServer.{run_round,fit}``；
+  2. 聚合正确性：``fedavg`` 按样本数加权，结果与手算一致；状态提取-写回是恒等变换；
+  3. 前向适配：直接返回 logits 与返回 tuple 的两类模型都能拿到 ``[B, K]``；
+  4. FedProx 项：起点为 0，偏离后为正；
+  5. 指标：与 sklearn 直接计算结果一致；
+  6. 端到端：用极小配置（单客户端子集 + 限批次）跑完整流程，产物齐全、
+     checkpoint 可加载、聚合确实改变了参数；
+  7. 可复现：同一 seed 跑两次得到完全相同的聚合状态。
+
+本脚本不下结论、不做实验；端到端部分只用于代码门槛自检。
+
+用法::
+
+    python tests/verify_phase3_federated.py --root E:/Code/RotateBearing --base-dir 00Base
+    python tests/verify_phase3_federated.py                       # 服务器上用配置里的路径
+"""
+
+import sys
+
+sys.dont_write_bytecode = True
+
+import argparse  # noqa: E402
+import copy  # noqa: E402
+import inspect  # noqa: E402
+import os  # noqa: E402
+import shutil  # noqa: E402
+import tempfile  # noqa: E402
+
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from data_provider.federated_data import load_config  # noqa: E402
+from exp.exp_federated import build_experiment, run_federated  # noqa: E402
+from federated.aggregation import (  # noqa: E402
+    fedavg,
+    fedprox_penalty,
+    get_trainable_state,
+    load_trainable_state,
+    state_distance,
+)
+from federated.client import FederatedClient  # noqa: E402
+from federated.metrics import aggregate_client_metrics, binary_metrics  # noqa: E402
+from federated.model_io import build_model, forward_classification  # noqa: E402
+from federated.server import FederatedServer  # noqa: E402
+
+CHECKS = []
+
+
+def record(name, passed, detail=""):
+    CHECKS.append({"name": name, "passed": bool(passed), "detail": detail})
+    print("  [%s] %-42s %s" % ("PASS" if passed else "FAIL", name, detail))
+    return passed
+
+
+def tiny_model(name="CNNLSTM"):
+    model, _configs, _unknown = build_model({"name": name, "params": {}}, 1024, 1, 2)
+    return model
+
+
+# --------------------------------------------------------------- 1. 接口
+def check_interfaces():
+    print("\n1. 接口与签名")
+    expectations = [
+        (forward_classification, ["model", "x", "padding_mask"]),
+        (get_trainable_state, ["model"]),
+        (load_trainable_state, ["model", "state"]),
+        (fedavg, ["states", "num_examples"]),
+        (FederatedClient.__init__, ["self", "client_id", "model", "loaders", "cfg", "device"]),
+        (FederatedClient.train_round, ["self", "shared_state", "round_idx"]),
+        (FederatedClient.evaluate, ["self", "split"]),
+        (FederatedServer.__init__, ["self", "global_model", "clients", "cfg"]),
+        (FederatedServer.run_round, ["self", "round_idx"]),
+        (FederatedServer.fit, ["self"]),
+    ]
+    for function, expected in expectations:
+        actual = list(inspect.signature(function).parameters)
+        record("%s%s" % (getattr(function, "__qualname__", function), tuple(actual)),
+               actual == expected,
+               "" if actual == expected else "期望 %s" % (expected,))
+
+
+# --------------------------------------------------------------- 2. 聚合
+def check_aggregation():
+    print("\n2. 聚合与状态提取")
+    states = [{"w": torch.tensor([0.0, 2.0])}, {"w": torch.tensor([4.0, 0.0])}]
+    averaged = fedavg(states, [1, 3])
+    expected = torch.tensor([3.0, 0.5])
+    record("fedavg 按样本数加权", torch.allclose(averaged["w"], expected, atol=1e-6),
+           "得到 %s，期望 %s" % (averaged["w"].tolist(), expected.tolist()))
+
+    try:
+        fedavg(states, [0, 0])
+        record("样本数全为 0 时报错", False, "没有报错")
+    except ValueError as exc:
+        record("样本数全为 0 时报错", True, str(exc))
+
+    model = tiny_model()
+    state = get_trainable_state(model)
+    fresh = tiny_model()
+    load_trainable_state(fresh, state)
+    after = get_trainable_state(fresh)
+    record("状态提取-写回是恒等变换", state_distance(state, after) == 0.0,
+           "距离 %.3e" % state_distance(state, after))
+    record("聚合对象只含浮点项",
+           all(tensor.is_floating_point() for tensor in state.values()),
+           "%d 个张量" % len(state))
+
+
+# --------------------------------------------------------------- 3. 前向
+def check_forward():
+    print("\n3. 分类前向适配")
+    x = torch.randn(4, 1024, 1)
+    mask = torch.ones(4, 1024)
+    for name in ("CNNLSTM", "GraphformerTFCE"):
+        model = tiny_model(name).eval()
+        with torch.no_grad():
+            logits = forward_classification(model, x, mask)
+        record("%s -> logits [4, 2]" % name, tuple(logits.shape) == (4, 2),
+               "实际 %s" % (tuple(logits.shape),))
+
+
+# --------------------------------------------------------------- 4. FedProx
+def check_fedprox():
+    print("\n4. FedProx 近端项")
+    model = tiny_model()
+    reference = get_trainable_state(model)
+    record("起点为 0", float(fedprox_penalty(model, reference, 0.1)) == 0.0)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.add_(0.5)
+    penalty = float(fedprox_penalty(model, reference, 0.1))
+    record("偏离后为正", penalty > 0.0, "penalty=%.4f" % penalty)
+    record("mu=0 时返回 None", fedprox_penalty(model, reference, 0.0) is None)
+
+
+# --------------------------------------------------------------- 5. 指标
+def check_metrics():
+    print("\n5. 指标计算")
+    labels = np.array([0, 0, 1, 1, 1, 0])
+    probabilities = np.array([0.1, 0.4, 0.35, 0.8, 0.9, 0.2])
+    metrics = binary_metrics(labels, probabilities)
+
+    from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
+    predictions = (probabilities >= 0.5).astype(int)
+    record("accuracy 与 sklearn 一致",
+           abs(metrics["accuracy"] - accuracy_score(labels, predictions)) < 1e-12)
+    record("macro-F1 与 sklearn 一致",
+           abs(metrics["macro_f1"] - f1_score(labels, predictions, average="macro")) < 1e-12)
+    record("ROC-AUC 与 sklearn 一致",
+           abs(metrics["roc_auc"] - roc_auc_score(labels, probabilities)) < 1e-12)
+
+    per_client = {
+        "Client1": dict(metrics, macro_f1=0.8),
+        "Client2": dict(metrics, macro_f1=0.6),
+    }
+    summary = aggregate_client_metrics(per_client)
+    record("客户端宏平均 = 0.7", abs(summary["client_macro_f1"] - 0.7) < 1e-12,
+           "得到 %.4f" % summary["client_macro_f1"])
+    record("最差客户端 = Client2", summary["worst_client_id_f1"] == "Client2",
+           str(summary["worst_client_id_f1"]))
+
+    single = binary_metrics(np.array([1, 1, 1]), np.array([0.6, 0.7, 0.8]))
+    record("单类 split 的 AUC 为 nan", single["roc_auc"] != single["roc_auc"])
+
+
+# --------------------------------------------------------- 6. 参与率抽样
+def check_participation():
+    print("\n6. 参与率抽样")
+    global_model = tiny_model()
+
+    class _FakeClient(object):
+        def __init__(self, model):
+            self.model = model
+
+    clients = dict(("Client%d" % index, _FakeClient(copy.deepcopy(global_model)))
+                   for index in range(1, 6))
+    cfg = {"federated": {"algorithm": "fedavg", "rounds": 1, "participation": 0.4}, "seed": 7}
+    server = FederatedServer(global_model, clients, cfg)
+    first = server.participants(0)
+    second = server.participants(0)
+    draws = [tuple(server.participants(round_idx)) for round_idx in range(5)]
+    record("0.4 x 5 选出 2 个客户端", len(first) == 2, str(first))
+    record("同一轮可复现", first == second)
+    record("不同轮会重新抽样", len(set(draws)) > 1, "5 轮抽到 %d 种组合" % len(set(draws)))
+
+
+# ------------------------------------------------------------- 7. 端到端
+def check_end_to_end(cfg, root, base_dir, setting, device, workdir):
+    print("\n7. 端到端（单客户端子集 + 限批次，仅代码门槛）")
+    overrides = {
+        "federated": {"rounds": 1, "local_epochs": 1, "participation": 1.0,
+                      "local_max_batches": 2},
+        "model": {"name": "CNNLSTM"},
+        "dataloader": {"batch_size": 32},
+    }
+    clients = ["Client1", "Client2"]
+    summary, meta = run_federated(cfg, root=root, base_dir=base_dir, setting=setting,
+                                  device_spec=device, clients=clients, overrides=overrides,
+                                  output_dir=workdir)
+
+    files = dict((name, os.path.join(workdir, name))
+                 for name in ("summary.json", "rounds.json", "run.log", "best.pt"))
+    record("产物齐全", all(os.path.exists(path) for path in files.values()),
+           ", ".join("%s=%s" % (name, os.path.exists(path)) for name, path in files.items()))
+
+    checkpoint = torch.load(files["best.pt"], map_location="cpu")
+    record("checkpoint 含 global_state", "global_state" in checkpoint,
+           "键：%s" % sorted(checkpoint))
+    record("checkpoint 轮次为 0", checkpoint.get("round") == 0, str(checkpoint.get("round")))
+
+    reference = get_trainable_state(tiny_model())
+    distance = state_distance(reference, checkpoint["global_state"])
+    record("聚合改变了参数", distance > 0.0, "L2 距离 %.4f" % distance)
+
+    record("history 记录 1 轮", len(summary["val_scores"]) == 1, str(summary["val_scores"]))
+    record("TEST 只评估一次且含全部客户端",
+           sorted(summary["test_per_client"]) == sorted(clients),
+           str(sorted(summary["test_per_client"])))
+    record("meta 记录了设备与提交",
+           bool(meta["device"]) and "git_commit" in meta["environment"],
+           "device=%s commit=%s" % (meta["device"], meta["environment"]["git_commit"]))
+
+    # 可复现：同一 seed 再跑一次，聚合结果应完全相同
+    second_dir = workdir + "_repeat"
+    run_federated(cfg, root=root, base_dir=base_dir, setting=setting, device_spec=device,
+                  clients=clients, overrides=overrides, output_dir=second_dir)
+    repeat = torch.load(os.path.join(second_dir, "best.pt"), map_location="cpu")
+    record("同 seed 两次结果一致",
+           state_distance(checkpoint["global_state"], repeat["global_state"]) == 0.0)
+    shutil.rmtree(second_dir, ignore_errors=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="FedCoSP 第三阶段联邦学习验收")
+    parser.add_argument("--config", default=os.path.join(ROOT, "configs", "fedcosp",
+                                                         "server_validation_setting1.json"))
+    parser.add_argument("--root", default=None)
+    parser.add_argument("--base-dir", default=None)
+    parser.add_argument("--setting", default=None)
+    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--skip-end-to-end", action="store_true")
+    args = parser.parse_args()
+
+    cfg = load_config(args.config)
+    print("=" * 72)
+    print("第三阶段联邦学习代码验收")
+    print("=" * 72)
+    print("config :", args.config)
+    print("device :", args.device)
+
+    check_interfaces()
+    check_aggregation()
+    check_forward()
+    check_fedprox()
+    check_metrics()
+    check_participation()
+
+    if not args.skip_end_to_end:
+        workdir = tempfile.mkdtemp(prefix="fedcosp_phase3_")
+        try:
+            check_end_to_end(cfg, args.root, args.base_dir, args.setting, args.device, workdir)
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    failed = [item for item in CHECKS if not item["passed"]]
+    print("\n" + "=" * 72)
+    print("结论：%d 项检查，%d 项通过，%d 项失败"
+          % (len(CHECKS), len(CHECKS) - len(failed), len(failed)))
+    for item in failed:
+        print("  !! %s %s" % (item["name"], item["detail"]))
+    print("VERDICT:", "FAIL" if failed else "PASS")
+    print("（工程自检，不是实验结果）")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

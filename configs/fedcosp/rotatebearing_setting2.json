@@ -36,11 +36,18 @@
     "algorithm": "fedavg",
     "rounds": null,
     "local_epochs": null,
-    "participation": 1.0
+    "participation": 1.0,
+    "optimizer": "radam",
+    "learning_rate": 0.001,
+    "weight_decay": 0.0,
+    "fedprox_mu": 0.0,
+    "local_max_batches": 0
   },
   "evaluation": {
-    "selection_metric": "client_macro_f1"
+    "selection_metric": "client_macro_f1",
+    "greater_is_better": true
   },
+  "output_dir": "outputs/rotatebearing_setting2",
   "seed": 3407,
-  "_pending": "federated.rounds、federated.local_epochs、model.revision 必须由正式实验计划填入具体值；null 表示尚未确定，不得当作默认值使用。"
+  "_pending": "federated.rounds、federated.local_epochs、model.revision 必须由正式实验计划填入具体值；null 表示尚未确定，不得当作默认值使用。model.name = MOMENT 的接入需要先落地 models/moment_wrapper.py 并在服务器上钉住 momentfm 版本与权重 revision，当前联邦代码会明确报“未知模型”而不是静默退回其它模型。"
 }

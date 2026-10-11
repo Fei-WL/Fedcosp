@@ -15,6 +15,7 @@
 | 2026-10-11 | 第二步数据读取 | 新增 `data_provider/federated_dataset.py`、`data_provider/federated_data.py`、`data_provider/dataset_audit.py`、`configs/fedcosp/rotatebearing_setting2.json`、`configs/fedcosp/server_validation_setting1.json`、`tests/verify_phase2_data.py`；`.gitignore` 改为忽略字节码与模型权重（`*.pt`/`*.pth`/`*.ckpt`），结果文件保持可同步。 | `DATASET_AUDIT_ROTATEBEARING.md` 的布局与标签映射、`E:\Code\RotateBearing\00Base` 实数据 | 本地只读验收 Setting2 与 Setting1 均 PASS：客户端数、三个 split 样本数、TRAIN normal/fault 与审计文档完全一致；14 个客户端全量遍历，语义标签一致、VAL/TEST 顺序可复现、数据目录 140 个文件零变化。 | 完成 | 推送后在 A6000 用真实数据复跑两个 setting。 |
 | 2026-10-11 | run.py 补完 | 保留并把 `run.py` 的分类化改动补完：删除 6 个未迁移的非分类 exp import，任务分发固定为 `Exp = Exp_Classification`；`MIGRATION_MANIFEST.json` 新增 `deviations` 段记录迁移后的有意改动，第一阶段验收脚本对 `deviations` 中的路径改按 `current` 校验。 | 用户对 `run.py` 的改动与“保留并补完”的确认 | `import run` 由失败转为成功；第一阶段验收脚本本地重跑 VERDICT: PASS（清单校验通过、来源提交比对仍用迁移记录、分类入口闭包与形状自检不变）。 | 完成 | 与第二步一并推送并在服务器复跑。 |
 | 2026-10-11 | 环境告警 | 实测根分区写满对实验的影响：`/tmp` 无法写入内容（`head -c 4096 > /tmp/x` 报 ENOSPC），但 Python 的 `tempfile` 会自动改用 `/home/fwl`，4 KiB 写入与 `torch.save` 均成功。 | A6000 上的写入探测（shell 重定向、`tempfile.gettempdir()`、`torch.save`） | 数据、代码、checkpoint、HF/torch/CUDA 缓存与 DataLoader 共享内存都在 `/home` 或 `/dev/shm`，正式实验的 Python 路径不受影响；风险只在显式写 `/tmp` 的场景。 | 已定位 | 训练命令统一 `export TMPDIR=/home/fwl/tmp`，日志不写 `/tmp`。 |
+| 2026-10-11 | 第三步联邦学习 | 新增 `federated/`（`aggregation.py`、`client.py`、`server.py`、`model_io.py`、`metrics.py`）、`exp/exp_federated.py`、`run_federated.py`、`tests/verify_phase3_federated.py`；两个配置补上 `model` 与 `federated` 超参数。 | 方案 §4 第三步接口、上游 `scripts/classification/CWRU_HP0_1024/base/Graphformer.sh` 的超参数 | 本地 CPU 自检 36/36 通过：接口签名、`fedavg` 手算比对、状态往返恒等、tuple 输出适配、FedProx 项、指标与 sklearn 比对、端到端限批次跑通并写出 4 个产物、同 seed 可复现。 | 完成 | 推送后在 A6000 跑方案 §3 步骤 3 的一轮一 epoch 门槛。 |
 
 ## 第一步迁移记录（2026-10-10）
 
@@ -253,6 +254,46 @@ current   : 14,471 字节，sha256 fda45981…455e，blob 00708b9b…adae
 3. 统一保险做法：训练命令前 `export TMPDIR=/home/fwl/tmp`（该目录已创建）。
 
 根分区写满本身仍未处理，占用方是其他用户的数据（`/yxstar_data` 546G、`/workspace/ckpt` 427G），需要管理员介入；它与 `/home` 是不同分区，互不影响。
+
+## 第三步联邦学习代码记录（2026-10-11）
+
+### 新增文件与职责
+
+| 文件 | 职责 |
+| --- | --- |
+| `federated/aggregation.py` | `get_trainable_state` / `load_trainable_state` / `fedavg` / `fedprox_penalty` / `state_distance` |
+| `federated/model_io.py` | `MODEL_CONFIG_DEFAULTS`、`build_model_config`、`build_model`、`forward_classification` |
+| `federated/metrics.py` | `binary_metrics`（accuracy / macro-F1 / balanced accuracy / fault F1 / ROC-AUC）、`aggregate_client_metrics` |
+| `federated/client.py` | `FederatedClient.train_round` / `evaluate` |
+| `federated/server.py` | `FederatedServer.run_round` / `fit` / checkpoint 与 history 持久化 |
+| `exp/exp_federated.py` | 从配置装配数据、模型、客户端、服务器；`run_federated()` 写产物 |
+| `run_federated.py` | 联邦训练唯一入口（命令行覆盖配置字段） |
+| `tests/verify_phase3_federated.py` | 第三阶段验收：接口、聚合、前向、FedProx、指标、参与率抽样、端到端、可复现 |
+
+`federated/__init__.py` 是 0 字节包标记，与 `models/`、`layers/`、`utils/`、`data_provider/`、`exp/` 保持一致。
+
+### 关键设计决定
+
+1. **聚合对象**：`requires_grad` 为真的参数 + 浮点 buffer（BatchNorm 的 `running_mean` / `running_var`）；整数 buffer（`num_batches_tracked`）是计数器，不参与平均。冻结的骨干若 `requires_grad=False` 就不进入通信内容，为后面 MOMENT 只聚合共享头留好了口子。
+2. **模型 configs 默认值集中在一处**：`MODEL_CONFIG_DEFAULTS` 覆盖 `models/*.py` 里出现的全部 50 个 `configs.<attr>`，取值来源是 `run.py` 的 argparse 默认值加各分类脚本的实际参数（`d_model 128 / d_ff 512 / e_layers 3 / top_k 3 / graph_k 64 / dropout 0.1 / embedding_position multiscale_tf`）。`seq_len`、通道数、类别数由数据决定，配置不能覆盖。配置里出现默认值表以外的参数会在日志里显式提示，避免拼错后静默生效。
+3. **`use_cl` 置 false**：上游 GraphformerTFCE 配方带对比学习项，本轮联邦基线只训共享 `normal/fault` 二分类，因此关掉 `use_cl`，模型只返回 logits。这是相对上游配方的有意偏离，写在配置的 `_params_note` 里。
+4. **选择与评估**：每轮在 VAL 上算客户端宏平均 macro-F1（`client_macro_f1`），只有它决定最佳 checkpoint；TEST 在 `fit()` 最后用最佳状态评估一次，不参与任何选择。
+5. **三种算法**：`local_only` 不聚合（各客户端从同一初始状态出发后各自训练）；`fedavg` 按 TRAIN 样本数加权；`fedprox` 复用 fedavg 聚合，近端项 `mu/2 * ||w - w_global||^2` 加在本地损失里。参与率小于 1 时按 `seed + round` 做可复现抽样。
+6. **自检开关**：`federated.local_max_batches` 只用于限制每轮每客户端的批次数（代码门槛），正式实验为 0；`run_federated.py --model` 支持在同一协议下换模型做对照。
+7. **产物**：`summary.json`、`rounds.json`、`run.log`、`best.pt`。`*.pt` 已被 `.gitignore` 排除，其余结果文件按确认结论可同步。
+
+### 本地自检（`tests/verify_phase3_federated.py`，CPU）
+
+36/36 通过，退出码 0：
+
+- 10 项接口签名与方案 §4 完全一致（`forward_classification(model, x, padding_mask)`、`fedavg(states, num_examples)`、`FederatedClient(client_id, model, loaders, cfg, device)` 等）；
+- `fedavg` 手算比对 `[0,2]/[4,0]` 权重 1:3 → `[3.0, 0.5]`；样本数为 0 时报错；
+- 状态提取-写回是恒等变换（L2 距离 0）；
+- `CNNLSTM`（直接返回 logits）与 `GraphformerTFCE`（返回 tuple）都得到 `[4, 2]`；
+- FedProx 起点 0、偏离后为正、`mu=0` 返回 `None`；
+- 指标与 sklearn 直接计算一致；客户端宏平均与最差客户端正确；单类 split 的 AUC 记为 `nan` 而不是报错；
+- 端到端（2 客户端、1 轮、1 epoch、限 2 个 batch）：4 个产物齐全、checkpoint 含 `global_state`、聚合确实改变参数（L2 33.88）、TEST 只评一次且覆盖全部客户端；
+- 同 seed 跑两次，聚合结果完全相同。
 
 ## 记录规则
 
