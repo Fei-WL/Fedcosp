@@ -159,6 +159,10 @@ def main():
                all(len(state) == 2 for state in states),
                "每个客户端 %d 个张量（head.weight / head.bias）" % len(states[0]))
         record("server 不再持有模型实例", not hasattr(server, "global_model"))
+        if torch.cuda.is_available():
+            print("  显存：已分配 %.2f GiB，预留 %.2f GiB（%d 个客户端共享同一份骨干）"
+                  % (torch.cuda.memory_allocated() / 2 ** 30,
+                     torch.cuda.memory_reserved() / 2 ** 30, len(models)))
 
         del server, models, backbones, heads, states
 
