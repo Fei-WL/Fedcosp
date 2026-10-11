@@ -25,6 +25,8 @@
 | 2026-10-11 | 复查修复与重构 | 修两项 P2：`fedavg` 会受非零 `fedprox_mu` 影响（client.py）；最差客户端未与 NaN 过滤保持一致（metrics.py）。重构：所有客户端共享同一份冻结骨干，`FederatedServer` 改为只接收 `initial_state`、不再持有模型实例，装配完成后释放初始模型。 | 复查意见（两项 P2 + MOMENT 显存建议） | 本地：阶段一 PASS、阶段二 PASS、阶段三 47/47 PASS（新增 4 项行为回归：fedavg 更新量与 mu 无关、fedprox 有差异、NaN 同时退出宏平均与最差客户端统计）。 | 完成 | 推送后在 A6000 复验并确认显存收益。 |
 | 2026-10-11 | 训练入口 | `run_federated.py` 扩展命令行：补齐模型超参数（`--d-model/--d-ff/--e-layers/--n-heads/--dropout/--embedding-position/--activation/--model-param`）、`--seed/--fedprox-mu/--optimizer/--learning-rate/--weight-decay/--num-workers/--model-path`。新增 `scripts/federated/` 五个 bash 启动脚本，参数写法与上游 Graphformer.sh 一致。 | 用户要求沿用上游 bash 脚本的启动方式 | 本地冒烟：`--d-model 32 --e-layers 1 --seed 123` 等覆盖全部正确落入 `config_effective.json`，单轮训练跑通。 | 完成 | 服务器上做 `bash -n` 语法检查与脚本冒烟。 |
 | 2026-10-11 | 早停机制 | 加入联邦早停：`evaluation.patience`（连续多少轮选择指标无提升就停，0=不早停）与 `min_rounds`；`rounds` 从固定值改为**上限预算**。`local_only` 另外按同一指标逐个客户端保留各自最佳轮次（等价于每客户端单独 early stopping）。`run_federated.py` 增加 `--patience/--min-rounds`，四个实验脚本顶部加 `PATIENCE/MIN_ROUNDS` 变量。 | 用户建议：01 实验加 early-stopping，并尽量避免 round 数对结果的影响 | 阶段三自检新增 6 项回归共 53/53 通过：patience=2 在第 3 轮后停、min_rounds 保护、patience=0 跑满预算、local_only 各客户端最佳轮次分别为第 0/1 轮且恢复的状态偏移比值为 2.0。阶段一、阶段二本地回归 PASS。 | 完成 | 推送后在 A6000 复跑阶段三自检。 |
+| 2026-10-11 | 实验暂停 | 按用户要求暂停 21:53 启动的两个 local-only 实验：终止 driver 与两个训练进程。日志归档到 `outputs/logs/aborted_20261011_2153/`。 | 用户：实验配置尚未确认 | 终止后 `ps` 无残留，GPU2/GPU3 回到 1 MiB；被终止的运行没有写出任何 checkpoint 或结果文件（空目录已清理）。**该次运行不构成实验记录。** | 完成 | 参数确认后重跑。 |
+| 2026-10-11 | 早停判据改进 | `local_only` 的判停从"聚合指标停滞"改为"全部客户端各自停滞"；轮次上限从 20 提到 100，`PATIENCE=10`、`MIN_ROUNDS=5`。 | 用户提问：轮次上限提到 100 后，是否需要设置一个总指标与 early-stop 对应 | `local_only` 桩测试：Client1 第 0 轮见顶、Client2 一直涨到第 1 轮时，按聚合判停会在第 2 轮误停，新判据跑到第 4 轮才停（不丢后者的后期收益）；`fedavg` 判停口径不变。阶段三自检 54/54，本地与 A6000 均通过。 | 完成 | 参数确认后开跑。 |
 
 ## 第一步迁移记录（2026-10-10）
 
@@ -650,6 +652,23 @@ bash scripts/federated/02_fedavg_moment.sh 2
 
 四个实验脚本顶部现在有 `ROUNDS`（上限）、`LOCAL_EPOCHS`、`PATIENCE=5`、`MIN_ROUNDS=2`。
 `ROUNDS` 只在"一直有提升"时才会被跑满，所以真正的行为由 `PATIENCE` 决定。
+
+### 判停口径（2026-10-11 补）
+
+判停和选 checkpoint 用的是**同一个预先声明的指标**：`evaluation.selection_metric = client_macro_f1`，
+即所有客户端各自 VAL `macro_f1` 的**等权平均**（每客户端一票，不按样本数加权）。选它而不是 accuracy
+的原因：共享任务 normal:fault = 1:3.8，accuracy 会把"全判 fault"的退化解算成约 0.79，而 macro-F1 对
+两类对称，退化解只有约 0.5。
+
+判停怎么用这个指标，取决于"模型归谁"：
+
+| 算法 | 判停判据 | 理由 |
+| --- | --- | --- |
+| `fedavg` / `fedprox` | 聚合指标（客户端宏平均）连续 `patience` 轮无提升 | 只有一个共享模型，聚合指标就是它的验证曲线 |
+| `local_only` | **所有**客户端各自的 VAL `macro_f1` 都连续 `patience` 轮无提升 | 每个客户端一个模型、各自保留最佳轮次；用聚合平均判停会被"有的涨有的跌"误伤——平均已经走平，但仍在涨的客户端会被提前掐掉 |
+
+回归测试覆盖了这个差异：Client1 第 0 轮见顶后走平、Client2 一直涨到第 1 轮的场景下，按聚合判停会在
+第 2 轮就停，按"全体停滞"判停则等到第 4 轮，后者的后期收益不会被丢掉。
 
 ## 记录规则
 
