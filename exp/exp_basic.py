@@ -1,6 +1,6 @@
 import os
 import torch
-from models import CNNLSTM, WDCNN, GraphformerTFCE, GraphformerTFCE_v2, GraphformerCE, GraphAttentionConv, Convformer_NSE, CLFormer, Liconvformer, Graphformer_CL, GraphV3_CLV1_Patch, GraphformerV3_CLV1, GraphformerV5, PatchGraph, GraphformerV4, GraphformerV3, GraphformerV2, Graphformer2, Graphformer, Autoformer, Transformer, TimesNet, Nonstationary_Transformer, DLinear, FEDformer, \
+from models import CNNLSTM, WDCNN, Convformer_NSE, CLFormer, Liconvformer, Autoformer, Transformer, TimesNet, Nonstationary_Transformer, DLinear, FEDformer, \
     Informer, LightTS, Reformer, ETSformer, Pyraformer, PatchTST, MICN, Crossformer, FiLM, iTransformer, \
     Koopa, TiDE, FreTS, TimeMixer, TSMixer, SegRNN, MambaSimple, Mamba, TemporalFusionTransformer
 
@@ -11,23 +11,9 @@ class Exp_Basic(object):
         self.model_dict = {
             'CNNLSTM': CNNLSTM,
             'WDCNN': WDCNN,
-            'GraphformerTFCE': GraphformerTFCE,
-            'GraphformerTFCE_v2': GraphformerTFCE_v2,
-            'GraphformerCE': GraphformerCE,
-            'GraphAttentionConv': GraphAttentionConv,
             'Convformer_NSE': Convformer_NSE,
             'CLFormer': CLFormer,
             'Liconvformer': Liconvformer,
-            'Graphformer_CL': Graphformer_CL,
-            'GraphV3_CLV1_Patch': GraphV3_CLV1_Patch,
-            'GraphformerV3_CLV1': GraphformerV3_CLV1,
-            'GraphformerV5': GraphformerV5,
-            'PatchGraph': PatchGraph,
-            'GraphformerV4': GraphformerV4,
-            'GraphformerV3': GraphformerV3,
-            'GraphformerV2': GraphformerV2,
-            'Graphformer2': Graphformer2,
-            'Graphformer': Graphformer,
             'TimesNet': TimesNet,
             'Autoformer': Autoformer,
             'Transformer': Transformer,

@@ -38,10 +38,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MANIFEST_PATH = os.path.join(ROOT, "MIGRATION_MANIFEST.json")
 SOURCE_COMMIT = "001f421bb716e0f48112fba2505f9359b468703b"
 
-# 迁移时已确认、且不在分类入口闭包内的 3 个模块；它们导入失败不算本轮验收失败。
+# 迁移时已确认、且不在分类入口闭包内的模块；它们导入失败不算本轮验收失败。
 EXPECTED_IMPORT_FAILURES = {
     "models.Roformer": "上游文件使用 transformers 包内部相对导入，脱离 transformers 无法独立导入",
-    "layers.DAGCN": "依赖 torch_geometric，requirements.txt 未声明，迁移代码中无引用",
     "utils.ADFtest": "依赖 arch，requirements.txt 未声明，迁移代码中无引用",
 }
 
@@ -65,7 +64,7 @@ CLOSURE_TARGETS = [
     "models",
 ]
 
-SHAPE_MODELS = ["CNNLSTM", "WDCNN", "Transformer", "GraphformerTFCE", "GraphAttentionConv"]
+SHAPE_MODELS = ["CNNLSTM", "WDCNN", "Transformer", "PatchTST", "iTransformer"]
 
 
 def git_blob_sha1(data):
@@ -119,9 +118,13 @@ def check_manifest(source_repo, commit):
         manifest = json.load(handle)
     entries = manifest["files"]
     deviations = dict((item["path"], item) for item in manifest.get("deviations", []))
+    removed = set()
+    for item in manifest.get("removals", []):
+        removed.update(entry["path"] for entry in item["files"])
     print("manifest    :", MANIFEST_PATH)
     print("source commit:", manifest["source"]["commit"])
     print("entries     :", len(entries))
+    print("已删除      :", len(removed))
 
     problems = []
     normalized = []
@@ -129,6 +132,10 @@ def check_manifest(source_repo, commit):
     for entry in entries:
         rel = entry["target_path"]
         path = os.path.join(ROOT, rel.replace("/", os.sep))
+        if rel in removed:
+            if os.path.exists(path):
+                problems.append("REMOVED BUT PRESENT %s" % rel)
+            continue
         if not os.path.isfile(path):
             problems.append("MISSING %s" % rel)
             continue
@@ -148,10 +155,12 @@ def check_manifest(source_repo, commit):
         if rel in deviations:
             deviated.append(rel)
 
-    print("sha256 ok   : %d/%d" % (len(entries) - len(problems), len(entries)))
+    present = len(entries) - len(removed) - len([p for p in problems if p.startswith("MISSING")])
+    print("sha256 ok   : %d/%d 个仍存在的迁移文件" % (present, len(entries) - len(removed)))
+    if removed:
+        print("按 removals 已删除: %d 个（原因见 manifest.removals）" % len(removed))
     for rel in deviated:
-        print("迁移后有意偏离: %s（按 manifest.deviations 校验，原因：%s）"
-              % (rel, deviations[rel].get("reason", "")))
+        print("迁移后有意偏离: %s（按 manifest.deviations 校验）" % rel)
     if normalized:
         print("crlf-normalized (内容一致，仅检出换行不同): %d 个，例如 %s"
               % (len(normalized), normalized[0]))

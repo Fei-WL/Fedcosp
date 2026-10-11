@@ -2,7 +2,7 @@
 
 ## Decision
 
-Use MOMENT as FedCoSP's primary pretrained backbone, starting in embedding mode. Use GraphformerTFCE as the from-scratch control, not as the main shared encoder.
+Use MOMENT as FedCoSP's primary pretrained backbone, starting in embedding mode. Use Transformer as the from-scratch control, not as the main shared encoder. (The Graphformer family — models and graph mechanisms — was removed on 2026-10-11; see `MIGRATION_MANIFEST.json` `removals`.)
 
 The RotateBearing data is directly compatible: every client provides fixed `[batch, 1024, 1]` windows. MOMENT receives these as `[batch, 1, 1024]`. The official API supports a one-channel classification setup and an embedding task. See the [MOMENT repository](https://github.com/moment-timeseries-foundation-model/moment) and the [MOMENT-base model card](https://huggingface.co/AutonLab/MOMENT-1-base).
 
@@ -38,13 +38,23 @@ The shared task uses the approved `normal/fault` map. The private head uses the 
 
 1. Local MOMENT-base frozen embedding plus a linear normal/fault head.
 2. MOMENT-base frozen embedding plus FedAvg of the shared normal/fault head.
-3. GraphformerTFCE trained from scratch under the same full-data normal/fault FedAvg protocol.
+3. Transformer trained from scratch under the same full-data normal/fault FedAvg protocol.
 4. Other migrated classification-compatible models under the same protocol when needed for comparison.
 
 All baselines use the full Setting2 client set and the configured formal training budget. MOMENT-small is reserved for engineering checks only. Only after the formal baselines establish the pretrained transfer effect should the project add a shared adapter, private local head, and prototype objective. The comparison separates gains from pretraining, federation, personalization, and prototypes.
 
 ## Implementation boundary
 
-`E:\Code\fedpaad\fedpaad\models\moment_baseline.py` is a useful local reference: it loads `MOMENTPipeline` in embedding mode, converts `[B,L,C]` to `[B,C,L]`, keeps the backbone frozen, and attaches a linear head. FedCoSP should implement a small equivalent wrapper in its own `models/moment_wrapper.py`; do not import the larger FedPAAD package at runtime.
+`E:\Code\fedpaad\fedpaad\models\moment_baseline.py` is a useful local reference: it loads `MOMENTPipeline` in embedding mode, converts `[B,L,C]` to `[B,C,L]`, keeps the backbone frozen, and attaches a linear head. FedCoSP implements the equivalent wrapper itself in `models/moment_wrapper.py` and does not import the larger FedPAAD package at runtime.
 
 The active Windows environment currently has neither `momentfm` nor cached MOMENT weights. Installation and model download are deferred until the data loader and baseline skeleton are implemented. Pin the package version and model revision at that time, then download once to a project-controlled cache for reproducible offline runs.
+
+## Recorded state (2026-10-11)
+
+| Item | Value |
+| --- | --- |
+| Wrapper | `models/moment_wrapper.py`, registered as `MOMENT` through `federated/model_io.py` `MODEL_MODULE_ALIASES` |
+| Weights | `/home/fwl/Project/fedcosp/pretrained/MOMENT-1-base` on the A6000, copied from the earlier `fedpaad/models/` download; `pretrained/`, `*.safetensors` and `*.bin` are excluded by `.gitignore`, so no weight file enters the repository |
+| Pinned revision | `5e44b0ea26376a176360f87831124e018f876d96` (`refs/main` of the HuggingFace cache for `AutonLab/MOMENT-1-base`) |
+| Package | `momentfm` 0.1.4, installed only in the A6000 conda env `qwen35` (Python 3.10.20, torch 2.3.1+cu121, transformers 4.33.3); the project's older `torch` env is Python 3.7.12 and cannot host `momentfm` |
+| Aggregation | The backbone stays frozen (`requires_grad=False`), so only the linear head enters the federated state |

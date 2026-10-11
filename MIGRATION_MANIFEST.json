@@ -1215,6 +1215,22 @@
         "git_blob_sha1": "00708b9b6f76229b83a0877775a442dd4fe4adae"
       },
       "note": "files[] 保留迁移当时的逐字节记录；deviations[] 记录迁移之后经确认的有意改动，验收脚本对这里的路径改按 current 校验，来源提交比对仍用 files[] 里的迁移记录。"
+    },
+    {
+      "path": "exp/exp_basic.py",
+      "date": "2026-10-11",
+      "approved_by": "用户确认：Graphformer 特有内容全部删除",
+      "reason": "删除 Graphformer 家族的 import 与 model_dict 条目；其余模型注册表内容不变。",
+      "migrated": {
+        "size_bytes": 3258,
+        "sha256": "94e2345bace080ad4dcc68340d8028ccc065fd48327994e3169127dc410a7479",
+        "git_blob_sha1": "053827f562e6a4ac2fb135a6acee18bdc6467211"
+      },
+      "current": {
+        "size_bytes": 2381,
+        "sha256": "01d4e4d9c90213b50c59703586d56e185a35ec106df692e40207f315af671520",
+        "git_blob_sha1": "f58332251666a9909d47bdcfaae2fd9516f69d5e"
+      }
     }
   ],
   "known_gaps": [
@@ -1254,6 +1270,156 @@
         }
       ],
       "status": "记录为已知缺口，不追加未声明依赖"
+    }
+  ],
+  "removals": [
+    {
+      "date": "2026-10-11",
+      "approved_by": "用户确认：Graphformer 特有内容全部删除，时序基础编码保留",
+      "reason": "Graphformer 家族及其图机制（图注意力、GCN、动态 K、聚类对比、周期头）在本工作中不使用；时序基础编码层（Embed / Transformer_EncDec / SelfAttention_Family / Autoformer_EncDec / Conv_Blocks / Crossformer_EncDec / ETSformer_EncDec / FourierCorrelation / MultiWaveletCorrelation / Pyraformer_EncDec / StandardNorm / AutoCorrelation）全部保留。",
+      "files": [
+        {
+          "path": "models/Graphformer.py",
+          "migrated_sha256": "8c5fbcd3712bbd71e1d0f027791ae120745f07bf3326c62d0de9f9462cb1e258",
+          "migrated_size_bytes": 6494
+        },
+        {
+          "path": "models/Graphformer2.py",
+          "migrated_sha256": "3ef1bb1122a3799b80d72d2357a3783586a7b4de8266572d3e85003f3b43bf2c",
+          "migrated_size_bytes": 5176
+        },
+        {
+          "path": "models/GraphformerCE.py",
+          "migrated_sha256": "eb1c02f0b14048b51bfbdd1ac61f9c0afb142b61ece276f4a43cedbc7a396bd0",
+          "migrated_size_bytes": 5998
+        },
+        {
+          "path": "models/GraphformerTFCE.py",
+          "migrated_sha256": "9872de67fc1cd91678e1141bf8a5023a073e2e4404c75324675187ffadd94779",
+          "migrated_size_bytes": 6205
+        },
+        {
+          "path": "models/GraphformerTFCE_v2.py",
+          "migrated_sha256": "0855d1b55fad84e100022f24adcb896088b33b7b6d6292818fff03876265342e",
+          "migrated_size_bytes": 6607
+        },
+        {
+          "path": "models/GraphformerV2.py",
+          "migrated_sha256": "ef7944dfd3e014c741e70712836e82993bfd635b7fa1bf575b8e8a35d0ce828b",
+          "migrated_size_bytes": 5178
+        },
+        {
+          "path": "models/GraphformerV3.py",
+          "migrated_sha256": "aa60e466360d4a3986051744a3aa77b7fec98beb0aa4e30a3a9d96053d6cbdee",
+          "migrated_size_bytes": 5531
+        },
+        {
+          "path": "models/GraphformerV3_CLV1.py",
+          "migrated_sha256": "171adb449a41e56461b3bcf14a3de38cc900ba55b7d454d85d369777168f074e",
+          "migrated_size_bytes": 6003
+        },
+        {
+          "path": "models/GraphformerV4.py",
+          "migrated_sha256": "f191d608aa7f66e35bc973dcf861b42d0ac8db8daf73c97fb9f2a5410fb8ff81",
+          "migrated_size_bytes": 5568
+        },
+        {
+          "path": "models/GraphformerV5.py",
+          "migrated_sha256": "5af159451caae60968c5202dccf779b990d66a094c1f6e4eaf658571c929e722",
+          "migrated_size_bytes": 5740
+        },
+        {
+          "path": "models/Graphformer_CL.py",
+          "migrated_sha256": "fb6e9f575aaed6760c441a4e1ea4fd9bc725ff04cff2a957fd3b80f906e493de",
+          "migrated_size_bytes": 6085
+        },
+        {
+          "path": "models/GraphV3_CLV1_Patch.py",
+          "migrated_sha256": "8e42c30a2a50f2068930e4890f1f783cee3d931fcc0ac7b99fe30a7bebe156ef",
+          "migrated_size_bytes": 5678
+        },
+        {
+          "path": "models/PatchGraph.py",
+          "migrated_sha256": "4f5da7f1b41d32aec1bcd380b4d9e712fbc4c253e2a80cdd36f690953f6262b9",
+          "migrated_size_bytes": 8607
+        },
+        {
+          "path": "models/GraphAttentionConv.py",
+          "migrated_sha256": "0cd07b4c59faeade807ff3442d91c14af6f9919f6f7c32b86453a1a463541629",
+          "migrated_size_bytes": 2507
+        },
+        {
+          "path": "layers/GraphAttention.py",
+          "migrated_sha256": "3894430269f16380ee022812314921bf4378f7985175fcf9f9f69dd603e10da7",
+          "migrated_size_bytes": 9751
+        },
+        {
+          "path": "layers/GraphAttentionCE.py",
+          "migrated_sha256": "f79a8d064144eae506d525ab59880d8a5e70c23e65baea8a9ce74996ee34c13b",
+          "migrated_size_bytes": 12129
+        },
+        {
+          "path": "layers/GraphAttentionConv.py",
+          "migrated_sha256": "dbe945827286e7a7cfebc47e36422027faf1917e0a1daeed500844223170b1bb",
+          "migrated_size_bytes": 11327
+        },
+        {
+          "path": "layers/GraphAttentionTFCE.py",
+          "migrated_sha256": "43c838112617deb197487dca64b81131841b7e61fe363ff9d545a0e023c123fc",
+          "migrated_size_bytes": 13293
+        },
+        {
+          "path": "layers/GraphAttentionTFCE_v2.py",
+          "migrated_sha256": "e109ea215e40041fb893673adaa631aed01111088d83714390c3a5891eaa59a3",
+          "migrated_size_bytes": 3509
+        },
+        {
+          "path": "layers/GraphAttentionV2.py",
+          "migrated_sha256": "c1ecf9fecbfe919e10344505f971bdce26a9d049735d09408c96c59457c20e71",
+          "migrated_size_bytes": 12210
+        },
+        {
+          "path": "layers/GraphAttentionV3.py",
+          "migrated_sha256": "8a53e0e687e771dc87d29f6bb0bad11a149257f7d068865086ee2097f0a35965",
+          "migrated_size_bytes": 11894
+        },
+        {
+          "path": "layers/GraphAttentionV3_CLV1.py",
+          "migrated_sha256": "2646896d2d700f53e11cf509b823eb3b13d66c908c1fbb72f5b9983c509d05ba",
+          "migrated_size_bytes": 11770
+        },
+        {
+          "path": "layers/GraphAttentionV4.py",
+          "migrated_sha256": "e9e9d4afe34e4f32004fda5d98d5df1faf6da12943e62f6584fc2b9bd847ba7f",
+          "migrated_size_bytes": 11829
+        },
+        {
+          "path": "layers/GraphAttentionV5.py",
+          "migrated_sha256": "0373f2bc2d213e2d28fbd1b1e714108812ead2d178da5d7f0d944ebc18bec558",
+          "migrated_size_bytes": 11867
+        },
+        {
+          "path": "layers/SimpleGraphAttention.py",
+          "migrated_sha256": "f2e8364d820bff2a8eaca93bf037047c691c1d5e6180b57e19a0a721f85abfa4",
+          "migrated_size_bytes": 17128
+        },
+        {
+          "path": "layers/DAGCN.py",
+          "migrated_sha256": "7197e52e3cc98479269ec22988e1bf1d277f587d8bd594fdb0d576443ec59caf",
+          "migrated_size_bytes": 6200
+        },
+        {
+          "path": "layers/PeriodHeadAttention.py",
+          "migrated_sha256": "fea0a063d6e14194916dafcdd3936f7220c33e028a9e8c74fc5762779041643e",
+          "migrated_size_bytes": 5431
+        }
+      ],
+      "count": 27,
+      "follow_up": [
+        "exp/exp_basic.py 的 import 与 model_dict 同步删除对应条目，该文件另记入 deviations",
+        "从零训练对照模型由 GraphformerTFCE 改为 Transformer",
+        "deviations 与 removals 都只描述迁移之后的变化；files[] 保持迁移当时的逐字节记录"
+      ]
     }
   ]
 }

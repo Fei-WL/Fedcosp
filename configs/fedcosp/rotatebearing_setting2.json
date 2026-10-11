@@ -23,8 +23,10 @@
   "model": {
     "name": "MOMENT",
     "model_id": "AutonLab/MOMENT-1-base",
-    "revision": null,
-    "backbone": "frozen_embedding"
+    "revision": "5e44b0ea26376a176360f87831124e018f876d96",
+    "path": "/home/fwl/Project/fedcosp/pretrained/MOMENT-1-base",
+    "backbone": "frozen_embedding",
+    "_path_note": "权重目录由 Git 之外的服务器本地拷贝提供（pretrained/ 已加入 .gitignore）；model.path 是机器相关路径，换机器时需要覆盖。"
   },
   "dataloader": {
     "batch_size": 64,

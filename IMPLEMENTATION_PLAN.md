@@ -9,7 +9,7 @@
 - **首批正式数据**：`E:\Code\RotateBearing\00Base\Setting2`，14 个客户端；每个输入为单通道 `[N, 1024, 1]`、10 kHz、50% 窗口步长。
 - **压力测试数据**：`Setting1` 的 5 客户端组合，用于更强的跨数据源异质性。
 - **共享语义任务**：`normal=0`，所有细粒度故障为 `fault=1`。每个客户端同时保留原来的 4/5 类本地诊断标签。
-- **预训练主骨干**：MOMENT-1-base，以 embedding 模式接入；GraphformerTFCE 与其他已迁移模型作为从零训练对照。
+- **预训练主骨干**：MOMENT-1-base，以 embedding 模式接入；Transformer 与其他已保留模型作为从零训练对照。Graphformer 家族（模型与图机制）已于 2026-10-11 删除，见 `MIGRATION_MANIFEST.json` 的 `removals`。
 - **服务器 GPU**：NVIDIA A6000；通过已配置的 SSH 可直接登录。
 - **服务器项目目录**：`/home/fwl/Project/fedcosp`。
 - **服务器数据根目录**：`/home/fwl/Project/dataset/RotateBearing`；联邦数据读取从其 `00Base/Setting1` 或 `00Base/Setting2` 子目录定位客户端数据。
@@ -74,7 +74,7 @@ federated.participation  = 1.0
 
 | 来源 | 目标 | 用途 |
 | --- | --- | --- |
-| `models/` | `models/` | 已有分类模型，包括 GraphformerTFCE、Transformer、CNNLSTM、WDCNN 等。 |
+| `models/` | `models/` | 已有分类模型，包括 Transformer、CNNLSTM、WDCNN、PatchTST、iTransformer 等；时序基础编码层保留，Graphformer 家族已删除。 |
 | `layers/` | `layers/` | 已有模型依赖层。 |
 | `utils/` | `utils/` | 指标、随机种子、训练辅助函数。 |
 | `data_provider/` | `data_provider/` | 原有单机 `.npy` 数据读取与 padding 约定。 |
@@ -182,7 +182,7 @@ MOMENT-1-base 是正式全量实验的预训练主骨干：
 x [B,1024,1] -> transpose -> MOMENT embedding [B,D] -> 2-class semantic head
 ```
 
-第一轮正式实验直接使用完整 `Setting2` 与 MOMENT-1-base。MOMENT-1-small 仅在安装后用来排查加载、输入维度或设备问题，不能进入结果表、消融表或模型选择。GraphformerTFCE、Transformer、CNNLSTM、WDCNN 等已迁移模型在同一全量协议下作为从零训练模型对照。
+第一轮正式实验直接使用完整 `Setting2` 与 MOMENT-1-base。MOMENT-1-small 仅在安装后用来排查加载、输入维度或设备问题，不能进入结果表、消融表或模型选择。Transformer、CNNLSTM、WDCNN 等已保留模型在同一全量协议下作为从零训练模型对照。
 
 在第三步完成前，不实现共享–私有模块、多原型损失、LoRA、adapter 或全模型微调；这些属于基础联邦基线稳定后的 FedCoSP 方法阶段。
 

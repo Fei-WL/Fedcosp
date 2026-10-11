@@ -17,28 +17,30 @@ import torch
 
 # 模型读取的 configs 属性全集（对 models/*.py 里所有 `configs.<attr>` 取并集）。
 # 取值来源：run.py 的 argparse 默认值 + 上游分类脚本 scripts/classification/ 的实际参数
-# （--e_layers 3 --d_model 128 --d_ff 512 --top_k 3 --dropout 0.1 --graph_k 64
-#   --embedding_position multiscale_tf）。
-# pool_k / sample_k / gcn_* / ratio / modes 在 run.py 里没有定义，是 Graphformer / FiLM
-# 自己的属性，这里给一个保守默认值，保证任何已迁移模型都能被构造出来。
+# （--e_layers 3 --d_model 128 --d_ff 512 --top_k 3 --dropout 0.1 --embedding_position all）。
+# 图机制相关的属性（graph_k / use_gnn / use_dynamic / fixed_k / pool_k / sample_k / gcn_* /
+# use_cl / cl_lambda / bal_lambda）随 Graphformer 家族一起删除，保留的模型都不再读取它们。
 MODEL_CONFIG_DEFAULTS = {
     "task_name": "classification",
     "seq_len": 1024, "label_len": 0, "pred_len": 0,
     "enc_in": 1, "dec_in": 1, "c_out": 2, "num_class": 2,
     "d_model": 128, "n_heads": 8, "e_layers": 3, "d_layers": 1, "d_ff": 512,
     "factor": 1, "dropout": 0.1, "activation": "gelu",
-    "embed": "timeF", "embedding_position": "multiscale_tf", "freq": "h",
+    "embed": "timeF", "embedding_position": "all", "freq": "h",
     "output_attention": False, "distil": True,
     "moving_avg": 25, "top_k": 3, "num_kernels": 6,
     "channel_independence": 1, "decomp_method": "moving_avg", "use_norm": 1,
     "down_sampling_layers": 0, "down_sampling_window": 1, "down_sampling_method": None,
     "seg_len": 6, "modes": 64, "ratio": 0.5,
     "expand": 2, "d_conv": 4,
-    "graph_k": 64, "use_gnn": 1, "use_dynamic": 1, "fixed_k": 32,
-    "use_cl": False, "cl_lambda": 0.1, "bal_lambda": 0.2,
-    "pool_k": 8, "sample_k": 8,
-    "gcn_hidden_dim": 64, "gcn_layers": 2, "gcn_dropout": 0.1,
     "p_hidden_dims": [128, 128], "p_hidden_layers": 2,
+    # MOMENT 预训练权重目录；由 models/moment_wrapper.py 读取
+    "moment_model_path": None,
+}
+
+# 名字与文件不一致的模型：MOMENT 的包装实现在 models/moment_wrapper.py
+MODEL_MODULE_ALIASES = {
+    "MOMENT": "models.moment_wrapper",
 }
 
 
@@ -51,6 +53,10 @@ def build_model_config(model_cfg, seq_len, channels, num_class):
     overrides = dict(model_cfg.get("params", {}))
     unknown = sorted(set(overrides) - set(MODEL_CONFIG_DEFAULTS))
     params.update(overrides)
+    if model_cfg.get("path"):
+        params["moment_model_path"] = model_cfg["path"]
+    if model_cfg.get("name") == "MOMENT" and not params.get("moment_model_path"):
+        raise ValueError("MOMENT 需要在 model.path 或 model.params.moment_model_path 里给出权重目录")
     params.update({
         "task_name": "classification",
         "seq_len": int(seq_len),
@@ -65,13 +71,14 @@ def build_model_config(model_cfg, seq_len, channels, num_class):
 
 
 def load_model_class(model_name):
-    """按名字取 ``models/<name>.py`` 里的 ``Model``。"""
+    """按名字取 ``models/<name>.py`` 里的 ``Model``；别名见 ``MODEL_MODULE_ALIASES``。"""
+    module_name = MODEL_MODULE_ALIASES.get(model_name, "models.%s" % model_name)
     try:
-        module = importlib.import_module("models.%s" % model_name)
+        module = importlib.import_module(module_name)
     except ImportError as exc:
-        raise ValueError("无法导入模型 %r：%s" % (model_name, exc))
+        raise ValueError("无法导入模型 %r（模块 %s）：%s" % (model_name, module_name, exc))
     if not hasattr(module, "Model"):
-        raise ValueError("models/%s.py 里没有 Model 类" % model_name)
+        raise ValueError("%s 里没有 Model 类" % module_name)
     return module.Model
 
 

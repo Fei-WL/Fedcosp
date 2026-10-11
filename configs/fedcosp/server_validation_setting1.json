@@ -20,21 +20,17 @@
     }
   },
   "model": {
-    "name": "GraphformerTFCE",
+    "name": "Transformer",
     "params": {
       "d_model": 128,
       "d_ff": 512,
       "e_layers": 3,
       "n_heads": 8,
       "dropout": 0.1,
-      "embedding_position": "multiscale_tf",
-      "graph_k": 64,
-      "use_gnn": 1,
-      "use_dynamic": 1,
-      "fixed_k": 32,
-      "use_cl": false
+      "embedding_position": "all",
+      "activation": "gelu"
     },
-    "_params_note": "取自上游 scripts/classification/CWRU_HP0_1024/base/Graphformer.sh（d_model 128 / d_ff 512 / e_layers 3 / top_k 3 / graph_k 64 / dropout 0.1 / multiscale_tf）；use_cl 改为 false，让模型只输出分类 logits，联邦基线不叠加对比学习项。"
+    "_params_note": "Graphformer 家族删除后，从零训练对照改为 Transformer（沿用上游分类脚本的 d_model 128 / d_ff 512 / e_layers 3 / dropout 0.1）。"
   },
   "dataloader": {
     "batch_size": 32,

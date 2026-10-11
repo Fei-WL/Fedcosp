@@ -120,10 +120,24 @@ def check_aggregation():
 # --------------------------------------------------------------- 3. 前向
 def check_forward():
     print("\n3. 分类前向适配")
+
+    class _TupleOutputModel(torch.nn.Module):
+        """模拟上游返回 ``(logits, ...)`` 的分类模型，验证适配分支（不再依赖具体模型）。"""
+
+        def __init__(self, num_class=2):
+            super(_TupleOutputModel, self).__init__()
+            self.linear = torch.nn.Linear(1024, num_class)
+
+        def forward(self, x, x_mark_enc=None, x_dec=None, x_mark_dec=None):
+            features = x.transpose(1, 2).flatten(start_dim=1)      # [B, C*L]
+            return self.linear(features), x
+
     x = torch.randn(4, 1024, 1)
     mask = torch.ones(4, 1024)
-    for name in ("CNNLSTM", "GraphformerTFCE"):
-        model = tiny_model(name).eval()
+    cases = [("CNNLSTM", tiny_model("CNNLSTM").eval()),
+             ("Transformer", tiny_model("Transformer").eval()),
+             ("tuple 输出模型", _TupleOutputModel().eval())]
+    for name, model in cases:
         with torch.no_grad():
             logits = forward_classification(model, x, mask)
         record("%s -> logits [4, 2]" % name, tuple(logits.shape) == (4, 2),

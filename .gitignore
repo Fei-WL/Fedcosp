@@ -6,10 +6,12 @@ venv/
 
 # 模型权重：不上传（结果文件仍可同步）
 checkpoints/
+pretrained/
 *.pt
 *.pth
 *.ckpt
 *.safetensors
+*.bin
 
 # 编辑器与系统文件
 .vscode/

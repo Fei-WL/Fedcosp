@@ -18,6 +18,8 @@
 | 2026-10-11 | 第三步联邦学习 | 新增 `federated/`（`aggregation.py`、`client.py`、`server.py`、`model_io.py`、`metrics.py`）、`exp/exp_federated.py`、`run_federated.py`、`tests/verify_phase3_federated.py`；两个配置补上 `model` 与 `federated` 超参数。 | 方案 §4 第三步接口、上游 `scripts/classification/CWRU_HP0_1024/base/Graphformer.sh` 的超参数 | 本地 CPU 自检 36/36 通过：接口签名、`fedavg` 手算比对、状态往返恒等、tuple 输出适配、FedProx 项、指标与 sklearn 比对、端到端限批次跑通并写出 4 个产物、同 seed 可复现。 | 完成 | 推送后在 A6000 跑方案 §3 步骤 3 的一轮一 epoch 门槛。 |
 | 2026-10-11 | 第三步服务器验证 | A6000 跑方案 §3 步骤 3 的门槛：`run_federated.py --config configs/fedcosp/server_validation_setting1.json`，完整 Setting1、5 客户端、1 个全局轮次、每客户端 1 个本地 epoch、全参与。 | 提交 `f53e956`、服务器 `/home/fwl/Project/fedcosp`、数据 `/home/fwl/Project/dataset/RotateBearing/00Base/Setting1` | 退出码 0，无 traceback，5/5 客户端完成本地训练与聚合（58,907 个训练样本），4 个产物写出；另跑 `tests/verify_phase3_federated.py` 36/36 通过。 | 完成 | 第三步代码门槛通过；下一步接入 MOMENT-1-base 与正式实验协议。 |
 | 2026-10-11 | 自检脚本修正 | `tests/verify_phase3_federated.py` 的临时产物目录改为显式建在 `outputs/` 下：A6000 因 `/tmp` 写满，Python 临时目录会退回当前工作目录，原写法会把临时目录建到仓库根目录。 | A6000 上自检输出里的 `fedcosp_phase3_*` 路径 | 本次未留残留（`finally` 已清理，服务器工作区干净）；修正后不再有落进仓库根目录的可能。 | 完成 | 随下一次提交同步。 |
+| 2026-10-11 | 代码清理 | 按确认结论删除 Graphformer 家族共 27 个文件（14 个模型 + 13 个图相关 layer），同步 `exp/exp_basic.py` 的 import 与 model_dict；从零训练对照由 GraphformerTFCE 改为 Transformer，方案与 MOMENT 决策文档同步改；`MIGRATION_MANIFEST.json` 新增 `removals` 段，`exp_basic.py` 记入 `deviations`。 | 用户确认：Graphformer 特有内容全部删除，时序基础编码保留 | 本地：第一阶段 67/67 个仍存在的迁移文件字节一致（27 个按 removals 删除）、导入 68/70（2 个已知缺口）、`import run` 成功、5 个保留模型 `[8,1024,1]`→`[8,2]`；第二阶段 PASS；第三阶段 37/37 PASS。 | 完成 | 推送后在 A6000 复跑三轮验收，并接入 MOMENT。 |
+| 2026-10-11 | MOMENT 接入 | 新增 `models/moment_wrapper.py`（embedding 模式 + 冻结骨干 + 线性头，协议与已迁移模型一致）；`federated/model_io.py` 增加 `MODEL_MODULE_ALIASES` 与 `moment_model_path`；`.gitignore` 增加 `pretrained/` 与 `*.bin`；正式配置写入权重路径与 revision。 | A6000 上 `~/Project/fedpaad/models/MOMENT-1-base`（866M：config.json / model.safetensors / pytorch_model.bin），HF 缓存 `refs/main` = `5e44b0ea26376a176360f87831124e018f876d96` | 本地只验证了模块可导入（未装 momentfm 时不报错）；真实前向自检待服务器执行。 | 进行中 | 在 A6000 上把权重复制到 `pretrained/`，给 qwen35 环境补齐依赖，做前向与一轮联邦自检。 |
 
 ## 第一步迁移记录（2026-10-10）
 
@@ -340,6 +342,46 @@ export TMPDIR=/home/fwl/tmp
 ### 结论
 
 第三步的通用联邦代码在真实数据与 GPU 上通过门槛：FedAvg 广播、本地训练、按样本数加权聚合、VAL 选优、TEST 末次评估、checkpoint 与日志落盘全部按预期执行。下一步是在同一协议下接入 MOMENT-1-base 并填写正式实验的轮数与 epoch。
+
+## Graphformer 家族删除记录（2026-10-11）
+
+处理方式经用户确认：Graphformer 特有内容全部删除，时序基础编码保留。
+
+### 删除清单（27 个文件）
+
+| 目录 | 文件 |
+| --- | --- |
+| `models/`（14） | Graphformer、Graphformer2、GraphformerCE、GraphformerTFCE、GraphformerTFCE_v2、GraphformerV2、GraphformerV3、GraphformerV3_CLV1、GraphformerV4、GraphformerV5、Graphformer_CL、GraphV3_CLV1_Patch、PatchGraph、GraphAttentionConv |
+| `layers/`（13） | GraphAttention、GraphAttentionCE、GraphAttentionConv、GraphAttentionTFCE、GraphAttentionTFCE_v2、GraphAttentionV2、GraphAttentionV3、GraphAttentionV3_CLV1、GraphAttentionV4、GraphAttentionV5、SimpleGraphAttention、DAGCN、PeriodHeadAttention |
+
+删除前先做过依赖核对：这 13 个 layer 只被上述模型引用（`DAGCN`、`PeriodHeadAttention` 连模型都不引用），删掉不影响任何保留文件。
+
+### 保留内容
+
+- 时序基础编码层全部保留：`Embed`、`Transformer_EncDec`、`SelfAttention_Family`、`Autoformer_EncDec`、`Conv_Blocks`、`Crossformer_EncDec`、`ETSformer_EncDec`、`FourierCorrelation`、`MultiWaveletCorrelation`、`Pyraformer_EncDec`、`StandardNorm`、`AutoCorrelation`。
+- 非图分类模型保留：`Transformer`、`CNNLSTM`、`WDCNN`、`CLFormer`、`Liconvformer`、`Convformer_NSE`，以及 TSLib 系列（`PatchTST`、`iTransformer`、`TimesNet`、`Autoformer` 等）。
+- `federated/model_io.py` 的 `MODEL_CONFIG_DEFAULTS` 同步清掉图机制相关键（`graph_k`、`use_gnn`、`use_dynamic`、`fixed_k`、`pool_k`、`sample_k`、`gcn_*`、`use_cl`、`cl_lambda`、`bal_lambda`），并已确认保留的模型都不再读取这些属性。
+
+### 可追溯性处理
+
+`MIGRATION_MANIFEST.json` 的 `files[]` 仍是迁移当时的 94 条逐字节记录，另加两段：
+
+- `removals[]`：记录 27 个被删文件及其迁移时的 SHA-256 与大小，附原因与后续动作；
+- `deviations[]`：新增 `exp/exp_basic.py`（删除对应 import 与 model_dict 条目，3,258 → 2,381 字节），`run.py` 的既有偏离保持不变。
+
+`tests/verify_phase1_migration.py` 相应更新：`removals` 里的路径改为校验“确实不存在”，存在的 67 个文件仍逐个校验 SHA-256 与 git blob，来源提交比对仍使用迁移记录（94/94）。
+
+### 对照模型变更
+
+从零训练对照由 `GraphformerTFCE` 改为 `Transformer`，涉及三处：方案 §1 与 §4 迁移清单、方案 §5 的对照模型列表、`MOMENT_BACKBONE_DECISION.md` 的决策句与基线清单；服务器验证配置 `server_validation_setting1.json` 的 `model` 段改为 `Transformer`（d_model 128 / d_ff 512 / e_layers 3 / dropout 0.1 / embedding_position all）。
+
+### 本地验收
+
+| 阶段 | 结果 |
+| --- | --- |
+| 第一阶段 | VERDICT: PASS——67/67 个仍存在的迁移文件字节一致，27 个按 `removals` 确认已删除，导入 68/70（2 个已知缺口），分类入口闭包全通，`import run` 成功，5 个保留模型 `[8,1024,1]`→`[8,2]` |
+| 第二阶段 | VERDICT: PASS（Setting2 全量只读遍历，数据未改动） |
+| 第三阶段 | 37/37 通过——tuple 输出适配改用桩模型验证，不再依赖已删除的 GraphformerTFCE |
 
 ## 记录规则
 
