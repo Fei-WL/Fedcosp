@@ -16,6 +16,8 @@
 | 2026-10-11 | run.py 补完 | 保留并把 `run.py` 的分类化改动补完：删除 6 个未迁移的非分类 exp import，任务分发固定为 `Exp = Exp_Classification`；`MIGRATION_MANIFEST.json` 新增 `deviations` 段记录迁移后的有意改动，第一阶段验收脚本对 `deviations` 中的路径改按 `current` 校验。 | 用户对 `run.py` 的改动与“保留并补完”的确认 | `import run` 由失败转为成功；第一阶段验收脚本本地重跑 VERDICT: PASS（清单校验通过、来源提交比对仍用迁移记录、分类入口闭包与形状自检不变）。 | 完成 | 与第二步一并推送并在服务器复跑。 |
 | 2026-10-11 | 环境告警 | 实测根分区写满对实验的影响：`/tmp` 无法写入内容（`head -c 4096 > /tmp/x` 报 ENOSPC），但 Python 的 `tempfile` 会自动改用 `/home/fwl`，4 KiB 写入与 `torch.save` 均成功。 | A6000 上的写入探测（shell 重定向、`tempfile.gettempdir()`、`torch.save`） | 数据、代码、checkpoint、HF/torch/CUDA 缓存与 DataLoader 共享内存都在 `/home` 或 `/dev/shm`，正式实验的 Python 路径不受影响；风险只在显式写 `/tmp` 的场景。 | 已定位 | 训练命令统一 `export TMPDIR=/home/fwl/tmp`，日志不写 `/tmp`。 |
 | 2026-10-11 | 第三步联邦学习 | 新增 `federated/`（`aggregation.py`、`client.py`、`server.py`、`model_io.py`、`metrics.py`）、`exp/exp_federated.py`、`run_federated.py`、`tests/verify_phase3_federated.py`；两个配置补上 `model` 与 `federated` 超参数。 | 方案 §4 第三步接口、上游 `scripts/classification/CWRU_HP0_1024/base/Graphformer.sh` 的超参数 | 本地 CPU 自检 36/36 通过：接口签名、`fedavg` 手算比对、状态往返恒等、tuple 输出适配、FedProx 项、指标与 sklearn 比对、端到端限批次跑通并写出 4 个产物、同 seed 可复现。 | 完成 | 推送后在 A6000 跑方案 §3 步骤 3 的一轮一 epoch 门槛。 |
+| 2026-10-11 | 第三步服务器验证 | A6000 跑方案 §3 步骤 3 的门槛：`run_federated.py --config configs/fedcosp/server_validation_setting1.json`，完整 Setting1、5 客户端、1 个全局轮次、每客户端 1 个本地 epoch、全参与。 | 提交 `f53e956`、服务器 `/home/fwl/Project/fedcosp`、数据 `/home/fwl/Project/dataset/RotateBearing/00Base/Setting1` | 退出码 0，无 traceback，5/5 客户端完成本地训练与聚合（58,907 个训练样本），4 个产物写出；另跑 `tests/verify_phase3_federated.py` 36/36 通过。 | 完成 | 第三步代码门槛通过；下一步接入 MOMENT-1-base 与正式实验协议。 |
+| 2026-10-11 | 自检脚本修正 | `tests/verify_phase3_federated.py` 的临时产物目录改为显式建在 `outputs/` 下：A6000 因 `/tmp` 写满，Python 临时目录会退回当前工作目录，原写法会把临时目录建到仓库根目录。 | A6000 上自检输出里的 `fedcosp_phase3_*` 路径 | 本次未留残留（`finally` 已清理，服务器工作区干净）；修正后不再有落进仓库根目录的可能。 | 完成 | 随下一次提交同步。 |
 
 ## 第一步迁移记录（2026-10-10）
 
@@ -294,6 +296,50 @@ current   : 14,471 字节，sha256 fda45981…455e，blob 00708b9b…adae
 - 指标与 sklearn 直接计算一致；客户端宏平均与最差客户端正确；单类 split 的 AUC 记为 `nan` 而不是报错；
 - 端到端（2 客户端、1 轮、1 epoch、限 2 个 batch）：4 个产物齐全、checkpoint 含 `global_state`、聚合确实改变参数（L2 33.88）、TEST 只评一次且覆盖全部客户端；
 - 同 seed 跑两次，聚合结果完全相同。
+
+## 第三步服务器验证记录（2026-10-11）
+
+方案 §3 步骤 3 的门槛：完整 Setting1、5 个客户端、1 个全局轮次、每客户端 1 个本地 epoch、全参与。
+
+### Git 一致性
+
+- 本地提交：`f53e956afda2c8192a882d22c74d51f153b57db4`（`feat: 第三步通用联邦学习代码`），父提交 `33a9174`。
+- 服务器项目目录：`/home/fwl/Project/fedcosp`。`git pull --ff-only origin master` 为快进（`33a9174..f53e956`），拉取后 `git rev-parse HEAD` = `f53e956afda2c8192a882d22c74d51f153b57db4`，与本地一致，工作区干净。
+
+### 验证配置与环境
+
+| 项 | 值 |
+| --- | --- |
+| 配置文件 | `configs/fedcosp/server_validation_setting1.json` |
+| 数据 | `/home/fwl/Project/dataset/RotateBearing/00Base/Setting1`（5 客户端） |
+| Setting / 轮次 / 本地 epoch | Setting1 / 1 / 1 |
+| 参与客户端 | 5/5（participation = 1.0） |
+| 模型 | GraphformerTFCE（d_model 128、d_ff 512、e_layers 3、graph_k 64、use_cl false） |
+| 优化器 / 学习率 | RAdam / 0.001，batch 32 |
+| 解释器 | `/home/fwl/miniconda3/envs/torch/bin/python`（Python 3.7.12） |
+| torch / CUDA | 1.13.1+cu116 / 11.6 |
+| 设备 | `cuda:2`（auto 选中：gpu0/gpu1 被 vLLM 占用） |
+| seed | 3407 |
+
+### 执行命令与结果
+
+```text
+cd /home/fwl/Project/fedcosp
+export TMPDIR=/home/fwl/tmp
+~/miniconda3/envs/torch/bin/python run_federated.py --config configs/fedcosp/server_validation_setting1.json
+```
+
+- **退出码 0，无 traceback**，5/5 客户端完成本地训练与聚合，共 58,907 个训练样本，总耗时 410.30s。
+- 产物全部写出：`outputs/server_validation_setting1/` 下的 `summary.json`、`rounds.json`、`run.log`、`best.pt`（`best.pt` 被 `.gitignore` 排除）。这些产物留在服务器上，未回传本地仓库。
+- 另跑 `tests/verify_phase3_federated.py --device auto` → 36/36 通过，退出码 0。
+
+本轮 VAL/TEST 指标（**门槛数据，不是实验结果**）：第 0 轮 VAL 客户端宏平均 macro-F1 = 0.4541；TEST 客户端宏平均 accuracy 0.7890、macro-F1 0.4444、balanced accuracy 0.5016、fault F1 0.8819、ROC-AUC 0.8209，最差客户端 Client2（macro-F1 0.4286）。
+
+这组数字只说明“一轮一 epoch 的代码门槛跑通了”：训练损失降到 0.2147，而 normal/fault 比例为 1:3.8，模型在单个 epoch 内退化成“全判 fault”，因此 balanced accuracy ≈ 0.50、macro-F1 ≈ fault-F1 的一半。**按方案 §2.3 与 §3，该结果不得进入实验结果、消融表或模型选择。**
+
+### 结论
+
+第三步的通用联邦代码在真实数据与 GPU 上通过门槛：FedAvg 广播、本地训练、按样本数加权聚合、VAL 选优、TEST 末次评估、checkpoint 与日志落盘全部按预期执行。下一步是在同一协议下接入 MOMENT-1-base 并填写正式实验的轮数与 epoch。
 
 ## 记录规则
 

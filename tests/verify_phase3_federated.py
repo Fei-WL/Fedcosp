@@ -249,6 +249,8 @@ def main():
     parser.add_argument("--base-dir", default=None)
     parser.add_argument("--setting", default=None)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--workdir", default=None,
+                        help="端到端自检的临时产物目录，默认建在 outputs/ 下并在结束时删除")
     parser.add_argument("--skip-end-to-end", action="store_true")
     args = parser.parse_args()
 
@@ -267,7 +269,12 @@ def main():
     check_participation()
 
     if not args.skip_end_to_end:
-        workdir = tempfile.mkdtemp(prefix="fedcosp_phase3_")
+        # 显式建在 outputs/ 下：某些机器（例如 /tmp 写满的 A6000）Python 的临时目录会退回
+        # 当前工作目录，直接用 mkdtemp() 会把临时产物丢进仓库根目录。
+        base = args.workdir or os.path.join(ROOT, "outputs")
+        if not os.path.isdir(base):
+            os.makedirs(base)
+        workdir = tempfile.mkdtemp(prefix=".phase3_tmp_", dir=base)
         try:
             check_end_to_end(cfg, args.root, args.base_dir, args.setting, args.device, workdir)
         finally:
