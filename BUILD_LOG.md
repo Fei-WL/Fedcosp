@@ -28,6 +28,7 @@
 | 2026-10-11 | 实验暂停 | 按用户要求暂停 21:53 启动的两个 local-only 实验：终止 driver 与两个训练进程。日志归档到 `outputs/logs/aborted_20261011_2153/`。 | 用户：实验配置尚未确认 | 终止后 `ps` 无残留，GPU2/GPU3 回到 1 MiB；被终止的运行没有写出任何 checkpoint 或结果文件（空目录已清理）。**该次运行不构成实验记录。** | 完成 | 参数确认后重跑。 |
 | 2026-10-11 | 早停判据改进 | `local_only` 的判停从"聚合指标停滞"改为"全部客户端各自停滞"；轮次上限从 20 提到 100，`PATIENCE=10`、`MIN_ROUNDS=5`。 | 用户提问：轮次上限提到 100 后，是否需要设置一个总指标与 early-stop 对应 | `local_only` 桩测试：Client1 第 0 轮见顶、Client2 一直涨到第 1 轮时，按聚合判停会在第 2 轮误停，新判据跑到第 4 轮才停（不丢后者的后期收益）；`fedavg` 判停口径不变。阶段三自检 54/54，本地与 A6000 均通过。 | 完成 | 参数确认后开跑。 |
 | 2026-10-11 | 正式实验启动 | 启动两个 local-only 基线（MOMENT-1-base 冻结骨干 + 线性头）：GPU2 = Setting2（14 客户端，TRAIN 35,760），GPU3 = Setting1（5 客户端，TRAIN 58,907）。参数：`ROUNDS=100`、`LOCAL_EPOCHS=1`、`PATIENCE=10`、`MIN_ROUNDS=5`、batch 64、`num_workers=4`、RAdam lr 0.001、seed 3407、participation 1.0。 | 提交 `58019a6`，驱动 `scripts/federated/run_baselines.sh` | 22:49 启动；23:01 状态：Setting2 已到第 6 轮（VAL 宏平均 0.4410 → 0.6925），Setting1 第 3 轮（0.7293 → 0.8604），两卡利用率 96–97%、各占约 1.4 GB。产物目录 `outputs/Setting2_local_only_moment_seed3407`、`outputs/Setting1_local_only_moment_seed3407`，日志 `outputs/logs/01_local_only_Setting{2,1}_gpu{2,3}.log`。 | 进行中 | 等早停触发后回收 TEST 指标与轮次记录。 |
+| 2026-10-12 | 正式实验结果 | 两个 local-only 基线跑完：都跑满 100 轮、**早停未触发**，两队列退出码 0（Setting2 耗时 161.8 min，Setting1 257.8 min）。 | 提交 `58019a6`，seed 3407，完整 Setting2 / Setting1 | Setting2：TEST 客户端宏平均 macro-F1 **0.9270**、balanced acc 0.9222、acc 0.9618、fault F1 0.9773、AUC 0.9795，最差 Client10（0.5656）；Setting1：macro-F1 **0.9354**、balanced acc 0.9309、acc 0.9608、fault F1 0.9759、AUC 0.9790，最差 Client3（0.7482）。**轮次预算约束未解除**：最佳轮次分别在 99 / 97，VAL 曲线到第 100 轮仍在缓慢上升。 | 完成 | 决定是否提高轮次上限或改用目标指标报告口径；随后跑 FedAvg 对照。 |
 
 ## 第一步迁移记录（2026-10-10）
 
@@ -670,6 +671,52 @@ bash scripts/federated/02_fedavg_moment.sh 2
 
 回归测试覆盖了这个差异：Client1 第 0 轮见顶后走平、Client2 一直涨到第 1 轮的场景下，按聚合判停会在
 第 2 轮就停，按"全体停滞"判停则等到第 4 轮，后者的后期收益不会被丢掉。
+
+## 正式实验结果：local-only 基线（2026-10-12）
+
+### 运行信息
+
+| 项 | GPU2 | GPU3 |
+| --- | --- | --- |
+| 设置 | Setting2（14 客户端） | Setting1（5 客户端） |
+| 模型 | MOMENT-1-base，冻结骨干 + 线性头（1,538 个可训练参数） | 同左 |
+| 参数 | ROUNDS=100、LOCAL_EPOCHS=1、PATIENCE=10、MIN_ROUNDS=5、batch 64、num_workers 4、RAdam、lr 0.001、seed 3407、participation 1.0 | 同左 |
+| 实跑轮次 / 早停 | 100 / 100，**未触发**（最佳第 99 轮） | 100 / 100，**未触发**（最佳第 97 轮） |
+| 耗时 | 161.8 min | 257.8 min |
+| 产物 | `outputs/Setting2_local_only_moment_seed3407/`（summary.json、rounds.json、run.log、best.pt、config_effective.json） | `outputs/Setting1_local_only_moment_seed3407/`（同样 5 个文件） |
+
+### TEST 结果（各客户端用各自最佳轮次的状态，只在训练结束后评估一次）
+
+| 设置 | 客户端宏平均 macro-F1 | balanced acc | accuracy | fault F1 | AUC | 最差客户端 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Setting2 | **0.9270** | 0.9222 | 0.9618 | 0.9773 | 0.9795 | Client10（0.5656） |
+| Setting1 | **0.9354** | 0.9309 | 0.9608 | 0.9759 | 0.9790 | Client3（0.7482） |
+
+Setting2 逐客户端（macro-F1）：Client1 1.0000、Client2 1.0000、Client3 1.0000、Client4 0.9838、Client5 0.9922、
+Client6 1.0000、Client7 1.0000、Client8 1.0000、Client9 0.6450、Client10 0.5656、Client11 0.9652、
+Client12 0.9805、Client13 0.9671、Client14 0.8779。
+
+Setting1 逐客户端（macro-F1）：Client1 0.9875、Client2 1.0000、Client3 0.7482、Client4 0.9806、Client5 0.9609。
+
+### 三个值得记下来的观察
+
+1. **早停没有触发，轮次预算的约束没有解除。** 两条都跑满 100 轮，最佳轮次分别在 99 / 97，VAL 曲线到
+   第 100 轮仍在缓慢上升（Setting2 末段每轮 +0.001 量级）。原因是曲线几乎每 10 轮内都会刷新一次最大值，
+   `patience=10` 永远等不到连续 10 轮无提升。所以这一轮结果**仍然依赖 `ROUNDS=100` 这个预算**，
+   不能声称"轮数不影响结论"。后续要么把上限提到曲线真正走平（代价是时间），要么改用目标指标口径报告
+   （例如"达到最佳值 99% 需要多少轮"）。
+2. **各客户端的最佳轮次极其分散**，正好印证了 `local_only` 每客户端保留最佳轮次的设计：Setting2 从
+   Client1@r7 一直到 Client13@r99，Setting1 从 Client1@r1 到 Client3@r97。如果只取一个"全局最佳轮次"
+   的快照，先收敛的客户端会被后收敛的拖累。
+3. **瓶颈集中在 PU 客户端**：Setting2 的 Client9（PU N09，0.6450）与 Client10（PU N15，0.5656）、
+   Setting1 的 Client3（PU-all，0.7482）明显低于 CWRU（≈1.00）与 SEU（0.88–0.99）。这与
+   `DATASET_AUDIT_ROTATEBEARING.md` 提示的跨数据源异质性一致，也是后续做联邦聚合时最该盯住的客户端。
+
+### 口径说明
+
+本轮是**单种子（3407）的正式结果**，可以进入结果表；但它只是 §6 的第 1 项（local-only 基线）。
+`Setting1` 按方案只作压力测试，不与 `Setting2` 合并算总分。跨种子的均值/标准差尚未做（§5 要求多
+种子），后续补。
 
 ## 记录规则
 
