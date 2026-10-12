@@ -46,6 +46,20 @@ INIT_STRATEGIES = ("orthogonal_seeded", "lazy")
 NORMAL_CLASS_NAMES = frozenset(["normal", "healthy", "health"])
 
 
+def _require_number(value, name):
+    """把配置里的数值取出来；``None`` / ``"TBD"`` / 非数值一律明确报错。
+
+    spec §8 要求 TBD 不得被隐式默认值替代，所以未填写的配置必须在这里就停下，
+    而不是退化成某个"看起来合理"的数。
+    """
+    if value is None or (isinstance(value, str) and value.strip().upper() == "TBD"):
+        raise ValueError("%s 仍未确定（TBD）：必须在实验前固定并记录选择依据" % name)
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise ValueError("%s 必须是数值，收到 %r" % (name, value))
+
+
 def _finite_scalar(value, name, minimum=None, maximum=None):
     """校验一个标量超参数：必须是有限实数，并落在给定闭区间内。
 
@@ -652,6 +666,164 @@ def prototype_match_loss(shared_class_means, class_indices, class_counts, projec
                      - _direction(composed, "故障软组合")) ** 2).sum(dim=1)
         loss = loss + (weight[fault_rows] * distance).sum()
     return loss
+
+
+def class_means(embeddings, labels, num_classes):
+    """按 fine 类求均值：返回 ``(means [C_present, D], class_indices, counts)``。
+
+    只返回**本批实际出现**的类（spec §5.2：mini-batch 内缺失的 fine 类不构造伪原型）。
+    """
+    embeddings = torch.as_tensor(embeddings)
+    labels = torch.as_tensor(labels).long().reshape(-1)
+    if embeddings.dim() != 2 or embeddings.shape[0] != labels.shape[0]:
+        raise ValueError("embedding 应为 [B, D] 且与标签数一致，实际 %s / %d"
+                         % (tuple(embeddings.shape), labels.numel()))
+    rows, indices, counts = [], [], []
+    for index in range(int(num_classes)):
+        mask = labels == index
+        count = int(mask.sum().item())
+        if count == 0:
+            continue
+        rows.append(embeddings[mask].mean(dim=0))
+        indices.append(index)
+        counts.append(count)
+    if not rows:
+        raise ValueError("本批没有任何可用类别")
+    return torch.stack(rows, dim=0), indices, torch.tensor(counts, dtype=torch.float32,
+                                                           device=embeddings.device)
+
+
+def gram_matrix(representations):
+    """类原型之间的**余弦** Gram 矩阵（尺度无关，与方向匹配口径一致）。"""
+    unit = _direction(torch.as_tensor(representations, dtype=torch.float32), "关系矩阵输入")
+    return unit @ unit.t()
+
+
+def js_divergence(logits_a, probabilities_b, epsilon=1e-8):
+    """两个分布之间的 Jensen–Shannon 散度（自然对数，取均值）。"""
+    log_a = torch.log_softmax(logits_a, dim=1)
+    a = log_a.exp()
+    b = torch.as_tensor(probabilities_b, dtype=a.dtype, device=a.device)
+    if a.shape != b.shape:
+        raise ValueError("两个分布形状不一致：%s vs %s" % (tuple(a.shape), tuple(b.shape)))
+    eps = _finite_scalar(epsilon, "epsilon", minimum=0.0)
+    if eps <= 0:
+        raise ValueError("epsilon 必须为正，收到 %s" % epsilon)
+    b = b / b.sum(dim=1, keepdim=True).clamp_min(eps)
+    middle = 0.5 * (a + b)
+    log_middle = middle.clamp_min(eps).log()
+    kl_a = (a * (log_a - log_middle)).sum(dim=1)
+    kl_b = (b * (b.clamp_min(eps).log() - log_middle)).sum(dim=1)
+    return 0.5 * (kl_a + kl_b).mean()
+
+
+LOSS_TERMS = ("fine", "coarse", "match", "residual", "hierarchy", "topology")
+
+
+def fedcosp_loss(outputs, local_y, projection, bank, weights, residual_budget,
+                 semantic_y=None, topology_anchor=None):
+    """FedCoSP 的联合损失（spec §4 M3 的总损失）。
+
+    返回 ``(total, parts)``：``parts`` 里每一项都是可记录的标量，缺项的权重必须是 0。
+
+    约定与检查：
+
+    * ``weights`` 必须给全六个键（:data:`LOSS_TERMS`），全部有限且非负；
+    * ``topology`` 项需要 ``topology_anchor``（本地 warm-up 快照或 EMA teacher，spec §10.4
+      尚未定论），没有锚点却给了正权重会直接报错，而不是静默跳过；
+    * ``match`` 项只对本批出现的类计算；本批只剩一个类时该项跳过（此时它本来就无定义）；
+    * ``private_embedding`` **不进入 coarse head**，只用于 fine 分支、残差预算和关系矩阵。
+    """
+    if not isinstance(outputs, dict) or "fine_logits" not in outputs:
+        raise ValueError("outputs 必须是模型返回的字典（含 fine_logits/coarse_logits/...）")
+    missing = [key for key in ("shared_embedding", "private_embedding", "coarse_logits",
+                               "fine_logits") if key not in outputs]
+    if missing:
+        raise ValueError("outputs 缺少 %s" % missing)
+    if not isinstance(weights, dict) or set(weights) != set(LOSS_TERMS):
+        raise ValueError("loss_weights 必须恰好给出 %s，收到 %s"
+                         % (list(LOSS_TERMS), sorted(weights) if isinstance(weights, dict)
+                            else type(weights)))
+    weights = check_weights(weights)
+
+    budget = _finite_scalar(_require_number(residual_budget, "residual_budget"),
+                            "residual_budget", minimum=0.0)
+    fine_logits = outputs["fine_logits"]
+    coarse_logits = outputs["coarse_logits"]
+    local_y = torch.as_tensor(local_y).long().reshape(-1).to(fine_logits.device)
+    if local_y.numel() != fine_logits.shape[0]:
+        raise ValueError("标签数 %d 与 fine_logits 的批大小 %d 不一致"
+                         % (local_y.numel(), fine_logits.shape[0]))
+    if int(local_y.max().item()) >= fine_logits.shape[1] or int(local_y.min().item()) < 0:
+        raise ValueError("本地标签超出 [0, %d)" % fine_logits.shape[1])
+
+    if semantic_y is None:
+        semantic_y = projection.project_labels(local_y)
+    semantic_y = torch.as_tensor(semantic_y).long().reshape(-1).to(coarse_logits.device)
+    if semantic_y.numel() != coarse_logits.shape[0]:
+        raise ValueError("coarse 标签数 %d 与 coarse_logits 的批大小 %d 不一致"
+                         % (semantic_y.numel(), coarse_logits.shape[0]))
+
+    parts = {}
+    # 1) 本地细粒度分类（主任务）
+    parts["fine"] = nn.functional.cross_entropy(fine_logits, local_y)
+    # 2) 共享父语义分类
+    parts["coarse"] = nn.functional.cross_entropy(coarse_logits, semantic_y)
+
+    # 3) 原型匹配：只对本批出现的类计算；只剩一个类时该项无定义，跳过
+    shared = outputs["shared_embedding"]
+    means, indices, counts = class_means(shared, local_y, fine_logits.shape[1])
+    if len(indices) >= 2 and bank.has_normal:
+        parts["match"] = prototype_match_loss(means, indices, counts, projection, bank)
+    else:
+        parts["match"] = shared.new_zeros(())
+
+    # 4) 样本级残差预算（防止正负残差在类均值里抵消）
+    parts["residual"] = residual_budget_loss(outputs["private_embedding"], budget)
+
+    # 5) 层级一致性：fine 概率经 P_i 投影回父语义后与 coarse head 保持一致
+    fine_probabilities = torch.softmax(fine_logits, dim=1)
+    projected = projection.project_fine_probabilities(fine_probabilities).to(coarse_logits.dtype)
+    parts["hierarchy"] = js_divergence(coarse_logits, projected)
+
+    # 6) 本地拓扑关系（里程碑 3）：需要锚点，且至少两个类才谈得上类间关系
+    if weights["topology"] > 0:
+        if topology_anchor is None:
+            raise ValueError("loss_weights['topology'] > 0 但没有给 topology_anchor"
+                             "（本地 warm-up 快照或 EMA teacher，spec §10.4）")
+        if len(indices) < 2:
+            parts["topology"] = shared.new_zeros(())
+        else:
+            combined = shared + outputs["private_embedding"]
+            current = gram_matrix(class_means(combined, local_y,
+                                              fine_logits.shape[1])[0])
+            anchor = torch.as_tensor(topology_anchor, dtype=current.dtype,
+                                     device=current.device)
+            if anchor.shape != current.shape:
+                raise ValueError("topology_anchor 形状应为 %s，实际 %s"
+                                 % (tuple(current.shape), tuple(anchor.shape)))
+            parts["topology"] = ((current - anchor) ** 2).sum()
+    else:
+        parts["topology"] = shared.new_zeros(())
+
+    total = None
+    for name in LOSS_TERMS:
+        term = parts[name] * weights[name]
+        total = term if total is None else total + term
+    for name in LOSS_TERMS:
+        if not bool(torch.isfinite(parts[name].detach()).item()) and weights[name] > 0:
+            raise ValueError("损失项 %s 不是有限值" % name)
+    return total, dict((name, float(parts[name].detach().item())) for name in LOSS_TERMS)
+
+
+def check_weights(weights):
+    """校验（并返回）损失权重：必须给全六个键、已填写、有限且非负。"""
+    if not isinstance(weights, dict) or set(weights) != set(LOSS_TERMS):
+        raise ValueError("loss_weights 必须恰好给出 %s" % list(LOSS_TERMS))
+    values = dict((name, _require_number(weights[name], "loss_weights[%s]" % name))
+                  for name in LOSS_TERMS)
+    return dict((name, _finite_scalar(values[name], "loss_weights[%s]" % name, minimum=0.0))
+                for name in LOSS_TERMS)
 
 
 def residual_budget_loss(private_embeddings, residual_budget):

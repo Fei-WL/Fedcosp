@@ -1,0 +1,326 @@
+"""FedCoSP 服务器：只聚合共享状态、维护公共原型库（spec §5）。
+
+与基础 :class:`federated.server.FederatedServer` 的区别：
+
+* 每轮下发**共享状态**（共享投影 + coarse head，形状在所有客户端一致，因此 $K_i$ 不同也能
+  聚合）与公共原型库；
+* 上行只有 (共享状态, 固定形状统计量)；私有 adapter / fine head 从不离开客户端；
+* 聚合用基础 :func:`federated.aggregation.fedavg`，服务器用
+  :meth:`models.fedcosp_modules.PrototypeBank.update_from_stats` 更新原型库；
+* checkpoint 保存 ``shared_state + prototypes + 每个客户端的 private_state``——私有状态只
+  存在本地产物里，不参与任何上行；
+* VAL 选择与早停用 **fine 的 client_macro_f1**，TEST 在最佳状态上只评估一次。
+"""
+
+import json
+import os
+import random
+
+import torch
+
+from federated.aggregation import fedavg
+from federated.metrics import aggregate_client_metrics, per_client_key
+from federated.state_partition import describe as partition_description
+from federated.state_partition import load_private_state, load_shared_state, private_state
+from models.fedcosp_modules import PrototypeBank, make_public_summary
+
+SUPPORTED_ALGORITHMS = ("local_only", "fedavg", "fedprox")
+
+
+class FedCoSPServer(object):
+    def __init__(self, clients, cfg, bank, projections, initial_shared=None):
+        self.clients = clients
+        self.cfg = cfg
+        self.bank = bank
+        self.projections = projections
+
+        federated = cfg.get("federated", {})
+        self.algorithm = str(federated.get("algorithm", "fedavg")).lower()
+        if self.algorithm not in SUPPORTED_ALGORITHMS:
+            raise ValueError("不支持的算法 %r，可选：%s" % (self.algorithm, SUPPORTED_ALGORITHMS))
+        self.rounds = int(federated.get("rounds", 0))
+        if self.rounds <= 0:
+            raise ValueError("federated.rounds 必须为正整数，当前为 %s" % federated.get("rounds"))
+        self.participation = float(federated.get("participation", 1.0))
+        if not 0.0 < self.participation <= 1.0:
+            raise ValueError("federated.participation 必须落在 (0, 1]，当前为 %s"
+                             % self.participation)
+
+        evaluation = cfg.get("evaluation", {})
+        self.selection_metric = str(evaluation.get("selection_metric", "client_macro_f1"))
+        self.stop_metric = str(evaluation.get("stop_metric") or self.selection_metric)
+        self.patience = int(evaluation.get("patience", 0) or 0)
+        self.min_rounds = max(1, int(evaluation.get("min_rounds", 1) or 1))
+        self.per_client_metric = per_client_key(self.selection_metric)
+        self.per_client_stop_metric = per_client_key(self.stop_metric)
+        self.seed = cfg.get("seed")
+
+        first = clients[sorted(clients)[0]].model
+        self.partition = partition_description(first)
+        self.shared_keys = self.partition["shared_keys"]
+        self.global_shared = initial_shared
+        self.history = []
+        self.best = None
+        self.rounds_run = 0
+        self.rounds_without_improvement = 0
+        self.rounds_without_stop_improvement = 0
+        self.stop_best_value = None
+        self.stopped_early = False
+        self.log_lines = []
+
+        # 所有客户端从同一份共享状态起步（私有状态各自保留）
+        if self.global_shared is not None:
+            self._broadcast_shared(self.global_shared)
+
+    # ------------------------------------------------------------------ 工具
+    def log(self, message):
+        print(message, flush=True)
+        self.log_lines.append(message)
+
+    def _broadcast_shared(self, state):
+        for client in self.clients.values():
+            load_shared_state(client.model, state)
+
+    def participants(self, round_idx):
+        client_ids = sorted(self.clients)
+        count = int(round(self.participation * len(client_ids)))
+        count = max(1, min(len(client_ids), count))
+        if count == len(client_ids):
+            return client_ids
+        rng = random.Random((int(self.seed) if self.seed is not None else 0) + int(round_idx))
+        return sorted(rng.sample(client_ids, count))
+
+    def _is_better(self, value, reference):
+        if isinstance(value, float) and value != value:
+            return False
+        if reference is None:
+            return True
+        return value > reference
+
+    def evaluate_clients(self, split):
+        per_client = {}
+        coarse_per_client = {}
+        for client_id in sorted(self.clients):
+            result = self.clients[client_id].evaluate(split)
+            per_client[client_id] = result["metrics"]
+            coarse_per_client[client_id] = result["coarse"]
+        return per_client, aggregate_client_metrics(per_client), coarse_per_client
+
+    # ------------------------------------------------------------------ 训练
+    def run_round(self, round_idx):
+        selected = self.participants(round_idx)
+        shared = self.global_shared if self.algorithm in ("fedavg", "fedprox") else None
+        results = []
+        for client_id in selected:
+            results.append(self.clients[client_id].train_round(shared, round_idx))
+
+        trained_samples = sum(item["trained_samples"] for item in results)
+        train_loss = sum(item["train_loss"] * item["trained_samples"] for item in results)
+        train_loss = train_loss / float(trained_samples) if trained_samples else float("nan")
+
+        bank_update = None
+        if self.algorithm in ("fedavg", "fedprox"):
+            states = [item["shared_state"] for item in results]
+            weights = [item["num_examples"] for item in results]
+            self.global_shared = fedavg(states, weights)
+            self._broadcast_shared(self.global_shared)
+        # local_only：不聚合共享状态，各客户端继续训练自己的共享+私有参数
+
+        # 原型库更新只由**本轮参与客户端**的统计量驱动（空 slot 保留旧值）
+        bank_update = self.bank.update_from_stats([item["stats"] for item in results])
+
+        per_client, summary, coarse = self.evaluate_clients("val")
+        metric = summary.get(self.selection_metric)
+        if metric is None:
+            raise KeyError("VAL 汇总里没有选择指标 %r" % self.selection_metric)
+        stop_value = summary.get(self.stop_metric)
+        if stop_value is None:
+            raise KeyError("VAL 汇总里没有判停指标 %r" % self.stop_metric)
+
+        improved = self._is_better(metric, self.best["metric"] if self.best else None)
+        if improved:
+            self.best = {"round": int(round_idx), "metric": float(metric),
+                         "shared": dict((key, value.clone())
+                                        for key, value in (self.global_shared or {}).items())
+                         if self.global_shared is not None else None,
+                         "bank": self._bank_snapshot(),
+                         "private": self._private_snapshot()}
+            self.rounds_without_improvement = 0
+        else:
+            self.rounds_without_improvement += 1
+        if self._is_better(stop_value, self.stop_best_value):
+            self.stop_best_value = float(stop_value)
+            self.rounds_without_stop_improvement = 0
+        else:
+            self.rounds_without_stop_improvement += 1
+        self.rounds_run += 1
+
+        record = {
+            "round": int(round_idx),
+            "algorithm": self.algorithm,
+            "participants": selected,
+            "num_participants": len(selected),
+            "trained_samples": int(trained_samples),
+            "train_loss": float(train_loss),
+            "loss_parts": dict((key, sum(item["loss_parts"][key] for item in results)
+                                / float(len(results))) for key in results[0]["loss_parts"]),
+            "val": summary,
+            "val_per_client": per_client,
+            "val_coarse_per_client": coarse,
+            "bank": {"updated": bank_update,
+                     "diagnostics": self.bank.diagnostics()},
+            "selection_metric": self.selection_metric,
+            "selection_value": float(metric),
+            "is_best": bool(improved),
+            "stop_metric": self.stop_metric,
+            "stop_value": float(stop_value),
+            "rounds_without_stop_improvement": int(self.rounds_without_stop_improvement),
+        }
+        self.history.append(record)
+        self.log("[round %d] 参与者 %d/%d  训练样本 %d  train_loss %.4f  %s %.4f%s"
+                 % (round_idx, len(selected), len(self.clients), trained_samples, train_loss,
+                    self.selection_metric, metric, "  <- best" if improved else ""))
+        self.log("           各客户端 VAL fine macro-F1: %s"
+                 % ", ".join("%s=%.4f" % (client_id, per_client[client_id]["macro_f1"])
+                             for client_id in sorted(per_client)))
+        self.log("           原型库：已初始化 slot %d  非空 slot %s  最大两两余弦 %s"
+                 % (self.bank.initialized_slots(), bank_update["fault_slots"],
+                    "%.4f" % self.bank.max_pairwise_cosine()
+                    if self.bank.max_pairwise_cosine() is not None else "n/a"))
+        return record
+
+    def _bank_snapshot(self):
+        return {
+            "normal_prototype": self.bank.normal_prototype.detach().cpu().clone(),
+            "fault_prototypes": self.bank.fault_prototypes.detach().cpu().clone(),
+            "normal_filled": self.bank.normal_filled.detach().cpu().clone(),
+            "fault_filled": self.bank.fault_filled.detach().cpu().clone(),
+            "normal_weight": self.bank.normal_weight.detach().cpu().clone(),
+            "fault_weights": self.bank.fault_weights.detach().cpu().clone(),
+        }
+
+    def _private_snapshot(self):
+        """私有状态快照（只在本地 checkpoint 里；不上行）。"""
+        return dict((client_id, private_state(client.model))
+                    for client_id, client in sorted(self.clients.items()))
+
+    def should_stop(self):
+        if self.patience <= 0 or self.rounds_run < self.min_rounds:
+            return False
+        return self.rounds_without_stop_improvement >= self.patience
+
+    def fit(self):
+        self.log("=" * 72)
+        self.log("FedCoSP：算法 %s，轮次上限 %d，参与率 %.2f，客户端 %d 个"
+                 % (self.algorithm, self.rounds, self.participation, len(self.clients)))
+        self.log("共享参数 %d 个（%s），私有参数 %d 个（逐客户端保留）"
+                 % (self.partition["shared_params"], self.shared_keys,
+                    self.partition["private_params"]))
+        self.log("选择指标 %s%s" % (self.selection_metric,
+                                   "，早停 patience=%d（min_rounds=%d，判停指标 %s）"
+                                   % (self.patience, self.min_rounds, self.stop_metric)
+                                   if self.patience > 0 else "，不早停"))
+        for round_idx in range(self.rounds):
+            self.run_round(round_idx)
+            if self.should_stop():
+                self.stopped_early = True
+                self.log("[early-stop] 第 %d 轮后停止：%s 连续 %d 轮没有提升"
+                         % (round_idx, self.stop_metric, self.rounds_without_stop_improvement))
+                break
+
+        if self.best is None:
+            raise RuntimeError("没有产生任何最佳 checkpoint，检查选择指标 %s"
+                               % self.selection_metric)
+        self._restore_best()
+
+        per_client, summary, coarse = self.evaluate_clients("test")
+        coarse_summary = aggregate_client_metrics(coarse)
+        self.log("[final] 用第 %d 轮的最佳状态评估 TEST：fine %s %.4f，coarse macro-F1 %.4f"
+                 % (self.best["round"], self.selection_metric, self.best["metric"],
+                    coarse_summary["client_macro_f1"]))
+
+        return {
+            "algorithm": self.algorithm,
+            "method": "fedcosp",
+            "rounds": self.rounds,
+            "rounds_run": self.rounds_run,
+            "stopped_early": self.stopped_early,
+            "patience": self.patience,
+            "min_rounds": self.min_rounds,
+            "participation": self.participation,
+            "num_clients": len(self.clients),
+            "selection_metric": self.selection_metric,
+            "stop_metric": self.stop_metric,
+            "partition": self.partition,
+            "best": {"round": self.best["round"],
+                     "val_%s" % self.selection_metric: self.best["metric"]},
+            "val_scores": [{"round": item["round"], "value": item["selection_value"],
+                            "is_best": item["is_best"]} for item in self.history],
+            "test_per_client": per_client,
+            "test_summary": summary,
+            "test_coarse_per_client": coarse,
+            "test_coarse_summary": coarse_summary,
+            "prototypes": make_public_summary(self.bank),
+            "train_loss_per_round": [{"round": item["round"], "train_loss": item["train_loss"]}
+                                     for item in self.history],
+        }
+
+    def _restore_best(self):
+        if self.best.get("shared") is not None:
+            self.global_shared = self.best["shared"]
+            self._broadcast_shared(self.global_shared)
+        for client_id, state in (self.best.get("private") or {}).items():
+            load_private_state(self.clients[client_id].model, state)
+        snapshot = self.best.get("bank")
+        if snapshot:
+            with torch.no_grad():
+                self.bank.normal_prototype.copy_(snapshot["normal_prototype"])
+                self.bank.fault_prototypes.copy_(snapshot["fault_prototypes"])
+                self.bank.normal_filled.copy_(snapshot["normal_filled"])
+                self.bank.fault_filled.copy_(snapshot["fault_filled"])
+                self.bank.normal_weight.copy_(snapshot["normal_weight"])
+                self.bank.fault_weights.copy_(snapshot["fault_weights"])
+
+    # -------------------------------------------------------------- 持久化
+    def save_checkpoint(self, path, extra=None):
+        """保存共享状态 + 公共原型库 + 逐客户端私有状态（私有部分只留在本地文件）。"""
+        directory = os.path.dirname(os.path.abspath(path))
+        if directory and not os.path.isdir(directory):
+            os.makedirs(directory)
+        payload = {
+            "method": "fedcosp",
+            "round": self.best["round"] if self.best else None,
+            "shared_state": self.global_shared,
+            "prototypes": self._bank_snapshot(),
+            "private_states": self._private_snapshot(),
+            "partition": self.partition,
+            "bank_summary": make_public_summary(self.bank),
+        }
+        if extra:
+            payload.update(extra)
+        torch.save(payload, path)
+        return path
+
+    def save_history(self, path):
+        directory = os.path.dirname(os.path.abspath(path))
+        if directory and not os.path.isdir(directory):
+            os.makedirs(directory)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"rounds": self.history}, handle, ensure_ascii=False, indent=2)
+        return path
+
+
+def default_bank(cfg, embedding_dim):
+    """按配置构造原型库（$M$ 与 $\\tau_p$ 是 spec 里明确标 TBD 的量，必须给定）。"""
+    fedcosp = cfg.get("fedcosp", {})
+    prototypes = fedcosp.get("fault_prototypes")
+    temperature = fedcosp.get("prototype_temperature")
+    for name, value in (("fault_prototypes", prototypes),
+                        ("prototype_temperature", temperature)):
+        if value is None or str(value).upper() == "TBD":
+            raise ValueError("fedcosp.%s 仍未确定（TBD）：必须在实验前固定并记录选择依据"
+                             % name)
+    return PrototypeBank(int(embedding_dim), int(prototypes), float(temperature),
+                         init_strategy=str(fedcosp.get("prototype_init",
+                                                       "orthogonal_seeded")),
+                         init_seed=int(fedcosp.get("prototype_init_seed", 0)))

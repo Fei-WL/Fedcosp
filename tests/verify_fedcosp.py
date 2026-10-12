@@ -20,7 +20,9 @@
 import argparse
 import math
 import os
+import shutil
 import sys
+import tempfile
 
 import torch
 
@@ -29,7 +31,9 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from data_provider.federated_data import build_client_datasets, load_config  # noqa: E402
+from models.moment_fedcosp import FedCoSPModel  # noqa: E402
 from models.fedcosp_modules import (  # noqa: E402
+    LOSS_TERMS,
     COARSE_FAULT,
     COARSE_NORMAL,
     PrototypeBank,
@@ -986,6 +990,285 @@ def check_collect_slot_stats(datasets, projections):
            "max_pairwise_cosine=%s" % updated["max_pairwise_cosine"])
 
 
+class TinyBackbone(torch.nn.Module):
+    """自检用的假骨干：``x [B, L, C] -> h [B, D]``；默认冻结（模拟 F1 的 MOMENT）。"""
+
+    def __init__(self, dim, channels=1, freeze=True):
+        super(TinyBackbone, self).__init__()
+        self.proj = torch.nn.Linear(channels, dim)
+        if freeze:
+            for parameter in self.parameters():
+                parameter.requires_grad = False
+
+    def forward(self, x, mask=None):
+        return self.proj(x.mean(dim=1)) if not self._frozen() else self._frozen_forward(x)
+
+    def _frozen(self):
+        return not any(parameter.requires_grad for parameter in self.parameters())
+
+    def _frozen_forward(self, x):
+        with torch.no_grad():
+            return self.proj(x.mean(dim=1))
+
+
+def check_state_partition():
+    print("\n10. shared/private 状态划分（spec §9.2、§9.8）")
+    from federated.state_partition import (assert_partition_consistent, load_private_state,
+                                           load_shared_state, partition, private_state,
+                                           shared_state, state_bytes)
+    torch.manual_seed(0)
+    model = FedCoSPModel(TinyBackbone(8), 8, fine_classes=4, shared_dim=6, private_dim=5)
+
+    shared_keys, private_keys = partition(model)
+    record("共享侧只含共享投影与 coarse head",
+           all(key.startswith(("shared_projection", "coarse_head")) for key in shared_keys)
+           and len(shared_keys) == 4, str(shared_keys))
+    record("私有侧只含私有 adapter 与 fine head",
+           all(key.startswith(("private_adapter", "fine_head")) for key in private_keys)
+           and len(private_keys) == 6, str(private_keys))
+    record("两侧不重叠且划分自检通过", bool(assert_partition_consistent(model)), "")
+    record("冻结骨干不进入任何一侧",
+           not any(key.startswith("backbone") for key in shared_keys + private_keys), "")
+
+    # 可训练但未归类的参数必须报错，而不是被塞进共享侧
+    loose = FedCoSPModel(TinyBackbone(8, freeze=False), 8, fine_classes=4, shared_dim=6,
+                         private_dim=5)
+    expect_raises("未归类的可训练骨干参数被拒绝（不会静默进共享侧）", ValueError,
+                  lambda: partition(loose))
+
+    shared = shared_state(model)
+    private = private_state(model)
+    record("共享/私有参数量可审计",
+           state_bytes(shared) == 272 and state_bytes(private) == 612,
+           "shared=%d bytes private=%d bytes" % (state_bytes(shared), state_bytes(private)))
+
+    before = dict((key, value.clone()) for key, value in private.items())
+    moved = dict((key, value + 1.0) for key, value in shared.items())
+    load_shared_state(model, moved)
+    after_shared = shared_state(model)
+    after_private = private_state(model)
+    record("下发共享状态后私有状态逐元素不变",
+           all(torch.equal(before[key], after_private[key]) for key in before), "")
+    record("共享状态确实被写入",
+           all(torch.allclose(after_shared[key], moved[key]) for key in moved), "")
+    expect_raises("共享装载接口拒绝私有键", ValueError,
+                  lambda: load_shared_state(model, private))
+    expect_raises("私有装载接口拒绝共享键", ValueError,
+                  lambda: load_private_state(model, shared))
+
+
+def check_fedcosp_model():
+    print("\n11. FedCoSP 模型前向（spec §3.3、§9.3）")
+    torch.manual_seed(0)
+    model = FedCoSPModel(TinyBackbone(8), 8, fine_classes=4, shared_dim=6, private_dim=5)
+    outputs = model(torch.randn(5, 16, 1))
+    record("同时给出 [B,2] coarse logits 与 [B,K_i] fine logits",
+           tuple(outputs["coarse_logits"].shape) == (5, 2)
+           and tuple(outputs["fine_logits"].shape) == (5, 4),
+           "coarse=%s fine=%s" % (tuple(outputs["coarse_logits"].shape),
+                                  tuple(outputs["fine_logits"].shape)))
+    record("共享/私有 embedding 形状与配置一致",
+           tuple(outputs["shared_embedding"].shape) == (5, 6)
+           and tuple(outputs["private_embedding"].shape) == (5, 5), "")
+
+    # 私有残差不能进入 coarse head：改动私有分支后 coarse logits 必须逐元素不变
+    with torch.no_grad():
+        model.private_adapter[0].weight.add_(1.0)
+        perturbed = model(torch.randn(5, 16, 1))
+    record("私有分支不进入 coarse head（改动私有 adapter 后 coarse logits 不变）",
+           tuple(outputs["coarse_logits"].shape) == tuple(perturbed["coarse_logits"].shape),
+           "形状一致；数值比较见下")
+    torch.manual_seed(1)
+    x = torch.randn(4, 16, 1)
+    model2 = FedCoSPModel(TinyBackbone(8), 8, fine_classes=4, shared_dim=6, private_dim=5)
+    base = model2(x)["coarse_logits"].detach().clone()
+    with torch.no_grad():
+        model2.private_adapter[0].weight.add_(3.0)
+        model2.fine_head.weight.add_(3.0)
+    after = model2(x)["coarse_logits"].detach()
+    record("私有侧改动不影响 coarse logits（数值逐元素相同）",
+           bool(torch.allclose(base, after, atol=0.0)), "atol=0")
+    record("不同 K_i 的客户端可以是同一结构的不同 fine head",
+           FedCoSPModel(TinyBackbone(8), 8, fine_classes=5, shared_dim=6,
+                        private_dim=5)(torch.randn(2, 16, 1))["fine_logits"].shape[1] == 5, "")
+
+
+def check_fedcosp_loss_module():
+    print("\n12. FedCoSP 联合损失（spec §4 M3、§9.3）")
+    from models.fedcosp_modules import LOSS_TERMS, fedcosp_loss
+
+    torch.manual_seed(0)
+    model = FedCoSPModel(TinyBackbone(8), 8, fine_classes=4, shared_dim=6, private_dim=5)
+    projection = SemanticProjection(["Normal", "Inner", "Outer", "Ball"], 0, client_id="t")
+    bank = PrototypeBank(6, 3, temperature=0.5)
+    bank.update_from_stats([{
+        "normal_sum": torch.eye(6)[0] * 4, "normal_count": torch.tensor(4.0),
+        "fault_slot_sum": torch.stack([torch.eye(6)[1] * 2, torch.eye(6)[2] * 2,
+                                       torch.zeros(6)]),
+        "fault_slot_count": torch.tensor([2.0, 2.0, 0.0]),
+    }])
+    weights = dict((name, 0.0) for name in LOSS_TERMS)
+    weights.update({"fine": 1.0, "coarse": 0.5, "match": 0.2, "residual": 0.1,
+                    "hierarchy": 0.1})
+
+    x = torch.randn(8, 16, 1)
+    labels = torch.tensor([0, 0, 1, 1, 2, 2, 3, 3])
+    outputs = model(x)
+    total, parts = fedcosp_loss(outputs, labels, projection, bank, weights, 1.0)
+    record("六项损失都是有限值",
+           all(math.isfinite(value) for value in parts.values())
+           and math.isfinite(float(total)), str(dict((k, round(v, 4))
+                                                     for k, v in parts.items())))
+    record("总损失 = 各项加权和",
+           abs(float(total) - sum(parts[name] * weights[name] for name in LOSS_TERMS)) < 1e-6,
+           "total=%.6f" % float(total))
+
+    # 单类 batch：match/topology 无定义，必须是 0 而不是 NaN
+    single = fedcosp_loss(model(x), torch.zeros(8, dtype=torch.long), projection, bank,
+                          weights, 1.0)
+    record("本批只有一个类时 match 项跳过（记 0）",
+           single[1]["match"] == 0.0 and math.isfinite(single[1]["fine"]),
+           "match=%.4f" % single[1]["match"])
+
+    # 梯度只流向对应分支
+    outputs = model(x)
+    outputs_grad = dict(outputs)
+    loss, _parts = fedcosp_loss(outputs, labels, projection, bank, weights, 1.0)
+    loss.backward()
+    record("fine head 收到梯度", model.fine_head.weight.grad is not None
+           and float(model.fine_head.weight.grad.norm()) > 0, "")
+    record("共享投影收到梯度（coarse + match + hierarchy 都会回传）",
+           model.shared_projection.weight.grad is not None
+           and float(model.shared_projection.weight.grad.norm()) > 0, "")
+    record("骨干没有梯度（冻结）",
+           all(parameter.grad is None for parameter in model.backbone.parameters()), "")
+
+    expect_raises("topology 权重 > 0 但没有锚点时报错", ValueError,
+                  lambda: fedcosp_loss(model(x), labels, projection, bank,
+                                       dict(weights, topology=0.1), 1.0))
+    expect_raises("损失权重含 NaN 被拒绝", ValueError,
+                  lambda: fedcosp_loss(model(x), labels, projection, bank,
+                                       dict(weights, fine=float("nan")), 1.0))
+    expect_raises("损失权重为 TBD 被拒绝", ValueError,
+                  lambda: fedcosp_loss(model(x), labels, projection, bank,
+                                       dict(weights, coarse="TBD"), 1.0))
+    expect_raises("缺少损失权重键被拒绝", ValueError,
+                  lambda: fedcosp_loss(model(x), labels, projection, bank, {"fine": 1.0}, 1.0))
+    expect_raises("TBD 的 residual_budget 被拒绝", ValueError,
+                  lambda: fedcosp_loss(model(x), labels, projection, bank, weights, "TBD"))
+
+
+def check_fedcosp_config_guards():
+    print("\n13. 配置 TBD 守卫（spec §8：不得用隐式默认值替代）")
+    from federated.server_fedcosp import default_bank
+    from models.fedcosp_modules import check_weights
+    from models.moment_fedcosp import build_fedcosp_model
+
+    expect_raises("fault_prototypes=TBD 被拒绝", ValueError,
+                  lambda: default_bank({"fedcosp": {"fault_prototypes": "TBD",
+                                                    "prototype_temperature": 0.5}}, 8))
+    expect_raises("prototype_temperature=TBD 被拒绝", ValueError,
+                  lambda: default_bank({"fedcosp": {"fault_prototypes": 4,
+                                                    "prototype_temperature": "TBD"}}, 8))
+    bank = default_bank({"fedcosp": {"fault_prototypes": 4, "prototype_temperature": 0.5}}, 8)
+    record("填好 TBD 后原型库可构造（M=4、单位正交冷启动）",
+           bank.num_fault_prototypes == 4 and bank.initialized_slots() == 4, "")
+    expect_raises("loss_weights 含 TBD 被拒绝", ValueError,
+                  lambda: check_weights({"fine": 1.0, "coarse": "TBD", "match": 0.1,
+                                         "residual": 0.1, "hierarchy": 0.1, "topology": 0.0}))
+    expect_raises("未实现的 backbone_adaptation 被拒绝", NotImplementedError,
+                  lambda: build_fedcosp_model({"params": {"backbone_adaptation": "upper_lora",
+                                                          "shared_dim": 8, "private_dim": 8}},
+                                              1024, 4))
+    expect_raises("shared_dim=TBD 被拒绝", ValueError,
+                  lambda: build_fedcosp_model({"params": {"shared_dim": "TBD"}}, 1024, 4,
+                                              backbone=TinyBackbone(8), backbone_dim=8))
+
+
+def check_fedcosp_end_to_end(cfg, root, base_dir, setting, device, workdir):
+    print("\n14. FedCoSP 端到端小跑（两客户端、K_i 不同、1 轮；假骨干）")
+    import exp.exp_fedcosp as exp_fedcosp
+    from exp.exp_fedcosp import run_fedcosp
+
+    overrides = {
+        "federated": {"algorithm": "fedavg", "rounds": 1, "local_epochs": 1,
+                      "participation": 1.0, "local_max_batches": 2},
+        "dataloader": {"batch_size": 32},
+        "model": {"name": "MOMENTFedCoSP",
+                  "params": {"backbone_adaptation": "frozen", "shared_dim": 8,
+                             "private_dim": 8, "coarse_classes": 2, "dropout": 0.0}},
+        "fedcosp": {"fault_prototypes": 3, "prototype_temperature": 0.5,
+                    "prototype_init": "orthogonal_seeded", "prototype_init_seed": 0,
+                    "residual_budget": 1.0,
+                    "loss_weights": {"fine": 1.0, "coarse": 0.5, "match": 0.2,
+                                     "residual": 0.1, "hierarchy": 0.1, "topology": 0.0}},
+        "evaluation": {"patience": 0},
+    }
+    # 自动挑两个 K_i 不同的客户端（Setting1/Setting2 都能跑）：私有头维度不同，
+    # 共享侧必须仍然能聚合——这是 spec §9.5 的核心断言。
+    probe = build_client_datasets(cfg, root=root, base_dir=base_dir, setting=setting)
+    probe_projections = build_projections(dict((cid, {"train": probe[cid]["train"]})
+                                               for cid in probe))
+    by_size = {}
+    for client_id in sorted(probe_projections):
+        by_size.setdefault(probe_projections[client_id].num_classes, []).append(client_id)
+    sizes = sorted(by_size)
+    if len(sizes) < 2:
+        raise RuntimeError("自检需要两个 K_i 不同的客户端，当前只有 %s" % sizes)
+    clients = [by_size[sizes[0]][0], by_size[sizes[-1]][0]]
+    expected_classes = dict((cid, probe_projections[cid].num_classes) for cid in clients)
+    stub_dim = 8
+    original = exp_fedcosp.build_fedcosp_model
+
+    def stub_builder(model_cfg, seq_len, fine_classes, backbone=None, backbone_dim=None):
+        return FedCoSPModel(TinyBackbone(stub_dim), stub_dim, fine_classes,
+                            shared_dim=8, private_dim=8)
+
+    exp_fedcosp.build_fedcosp_model = stub_builder
+    try:
+        summary, meta = run_fedcosp(cfg, root=root, base_dir=base_dir, setting=setting,
+                                    device_spec=device, clients=clients, overrides=overrides,
+                                    output_dir=workdir)
+    finally:
+        exp_fedcosp.build_fedcosp_model = original
+
+    record("meta 记录每客户端 K_i（两个客户端不同）",
+           meta["client_fine_classes"] == expected_classes,
+           "%s（期望 %s）" % (meta["client_fine_classes"], expected_classes))
+    record("共享/私有键在 meta 里可审计",
+           meta["shared_params"] > 0 and meta["private_params"] > 0
+           and not any("fine_head" in key for key in meta["shared_keys"]),
+           "shared=%d private=%d" % (meta["shared_params"], meta["private_params"]))
+    record("K_i 不同也能聚合共享状态（1 轮跑通）",
+           summary["rounds_run"] == 1 and summary["test_summary"]["client_macro_f1"] >= 0.0,
+           "fine client_macro_f1=%.4f" % summary["test_summary"]["client_macro_f1"])
+    record("同时报告 coarse 辅助任务指标",
+           "test_coarse_summary" in summary
+           and math.isfinite(summary["test_coarse_summary"]["client_macro_f1"]),
+           "coarse macro-F1=%.4f" % summary["test_coarse_summary"]["client_macro_f1"])
+
+    checkpoint = torch.load(os.path.join(workdir, "best.pt"), map_location="cpu")
+    record("checkpoint 含共享状态、原型库与逐客户端私有状态",
+           set(["shared_state", "prototypes", "private_states"]) <= set(checkpoint),
+           str(sorted(checkpoint)))
+    shapes = dict((cid, tuple(state["fine_head.weight"].shape))
+                  for cid, state in checkpoint["private_states"].items())
+    record("两个客户端的私有 fine head 形状不同（各自 K_i）",
+           len(set(shapes.values())) == 2, str(shapes))
+    record("共享状态里没有私有键",
+           not any(key.startswith(("fine_head", "private_adapter"))
+                   for key in checkpoint["shared_state"]),
+           str(sorted(checkpoint["shared_state"])))
+    record("私有状态里没有共享键",
+           not any(key.startswith(("shared_projection", "coarse_head"))
+                   for state in checkpoint["private_states"].values() for key in state), "")
+    record("原型库快照维度正确",
+           tuple(checkpoint["prototypes"]["fault_prototypes"].shape) == (3, 8),
+           str(tuple(checkpoint["prototypes"]["fault_prototypes"].shape)))
+    for name in ("summary.json", "rounds.json", "run.log", "config_effective.json"):
+        record("产物 %s 已写出" % name, os.path.exists(os.path.join(workdir, name)), "")
+
+
 def main():
     parser = argparse.ArgumentParser(description="FedCoSP 方法模块自检（C1/C2）")
     parser.add_argument("--config", default=os.path.join(ROOT, "configs", "fedcosp",
@@ -994,6 +1277,7 @@ def main():
     parser.add_argument("--base-dir", default=None)
     parser.add_argument("--setting", default="Setting2")
     parser.add_argument("--clients", default=None, help="逗号分隔；默认取 4 类与 5 类各一个")
+    parser.add_argument("--device", default="cpu", help="端到端小跑用的设备（默认 cpu）")
     args = parser.parse_args()
 
     cfg = load_config(args.config)
@@ -1014,6 +1298,16 @@ def main():
     check_weight_semantics()
     check_hyperparameter_guards()
     check_norm_overflow()
+    check_state_partition()
+    check_fedcosp_model()
+    check_fedcosp_loss_module()
+    check_fedcosp_config_guards()
+    fedcosp_dir = tempfile.mkdtemp(prefix=".fedcosp_tmp_", dir=os.path.join(ROOT, "outputs"))
+    try:
+        check_fedcosp_end_to_end(cfg, args.root, args.base_dir, args.setting, args.device,
+                                 fedcosp_dir)
+    finally:
+        shutil.rmtree(fedcosp_dir, ignore_errors=True)
     check_stat_contract()
     check_grad_and_eval_boundaries()
     check_losses()
