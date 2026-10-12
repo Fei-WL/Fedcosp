@@ -18,8 +18,10 @@
 
 1. **原型一律是单位范数**。服务器按 $\\sum_i S_{i,m}/\\sum_i N_{i,m}$ 求出加权均值后立刻
    归一化，$p_N$ 与 $\\mathcal P_F$ 都是方向锚点；更新前的范数记录在
-   ``pre_normalization_norms`` 里备查。$\\mathcal L_{match}$ 因此度量的是"类均值方向与公共
-   方向的距离"，不包含尺度项——若之后要让尺度也参与匹配，必须另立一项并做消融。
+   ``pre_normalization_norms`` 里备查。与之一致的匹配口径是 :data:`MATCH_CONVENTION`
+   （``cosine_direction``）：$\\mathcal L_{match}$ 先把类均值与软组合归一化再比较，
+   因此**同一方向、不同模长得到相同损失**，不隐含任何尺度约束。要让尺度参与匹配必须另立
+   一项并做消融。
 2. **上行/公开摘要不含本地类别体系**。能上行的是 :func:`make_public_summary`（维度、slot
    数、温度、诊断量），含 ``class_names`` 的 :func:`make_local_summary` 只能留在客户端。
 """
@@ -200,12 +202,16 @@ class PrototypeBank(nn.Module):
 
     设计要点（都来自 spec §4 M2）：
 
-    * **空 slot 规则**：故障原型初始为空；空 slot 不参与软分配，并在诊断里记录。
-      一个故障原型都没有时 `assign_fault` 直接报错，而不是返回 NaN 或静默均匀分配。
-    * **更新规则**：服务器按 $\\sum_i S_{i,m}/\\sum_i N_{i,m}$ 做加权均值；某个 slot 本轮
-      没有收到任何权重时保留旧值并记录为空 slot。首个统计更新即完成初始化。
-    * **初始化**：spec §10.3 把初始化列为待定，因此这里只提供"由首个统计更新初始化"这一条
-      明确规则；要换成别的初始化方式必须显式传入并另做消融。
+    * **初始化**：故障原型按 ``init_strategy`` 初始化。默认 ``orthogonal_seeded`` 用固定
+      种子生成 $M$ 个单位正交方向——非对称、可复现，冷启动即可做软分配；``lazy`` 保持为
+      空，需要调用方先显式 :meth:`bootstrap_from_means`。正常原型 $p_N$ 一律等服务器第一次
+      统计更新给出方向。
+    * **尺度**：原型一律是单位范数方向锚点（见模块文档的尺度约定）。
+    * **空 slot 规则**：本轮累计权重为 0 的 slot 保留旧值，并在更新结果里记为
+      ``empty_fault_slots``；方向退化（加权均值为零向量）的 slot 记为
+      ``degenerate_fault_slots`` 并保留旧值。
+    * **初始化 ≠ 有效**：``initialized_slots`` 只说明"有方向"，正交冷启动后即为 $M$；
+      真实有效原型要用 :meth:`supported_slots` 按累计权重阈值统计。
     * 第一版公共原型只作为客户端损失的锚点，**不通过客户端反向传播更新**，所以它注册为
       buffer 而不是可训练参数。
     """
@@ -309,11 +315,23 @@ class PrototypeBank(nn.Module):
     def has_normal(self):
         return bool(self.normal_filled.item())
 
-    def effective_fault_slots(self):
+    def initialized_slots(self):
+        """**已初始化**（有方向）的 slot 数。正交冷启动后即为 $M$，不代表有数据支持。"""
         return int(self.fault_filled.sum().item())
 
+    def supported_slots(self, min_weight):
+        """**有数据支持**的 slot 数：累计权重不低于 ``min_weight`` 的 slot 个数。
+
+        阈值必须在实验前固定，所以这里没有默认值；它和 :meth:`initialized_slots` 是两件事，
+        正交初始化会让前者等于 $M$ 而后者可能仍是 0。
+        """
+        weight = float(min_weight)
+        if weight < 0:
+            raise ValueError("min_weight 不能为负，收到 %s" % min_weight)
+        return int((self.fault_weights >= weight).sum().item())
+
     def max_pairwise_cosine(self):
-        """已填充故障原型之间的最大两两余弦；不足两个时返回 ``None``。"""
+        """已初始化故障原型之间的最大两两余弦；不足两个时返回 ``None``。"""
         filled = self._filled_fault_mask()
         ones = self.fault_prototypes[filled]
         if ones.shape[0] < 2:
@@ -331,25 +349,29 @@ class PrototypeBank(nn.Module):
         """
         value = self.max_pairwise_cosine()
         if value is None:
-            raise RuntimeError("已填充的故障原型不足两个，无法判断多样性")
+            raise RuntimeError("已初始化的故障原型不足两个，无法判断多样性")
         if value > float(max_pairwise_cosine):
             raise AssertionError(
-                "故障原型坍塌：最大两两余弦 %.4f 超过阈值 %.4f（有效 slot=%d）"
-                % (value, float(max_pairwise_cosine), self.effective_fault_slots()))
+                "故障原型坍塌：最大两两余弦 %.4f 超过阈值 %.4f（已初始化 slot=%d）"
+                % (value, float(max_pairwise_cosine), self.initialized_slots()))
         return True
 
-    def diagnostics(self):
-        """占用率、有效 slot 数、两两余弦相似度与范数（供服务器侧记录）。"""
+    def diagnostics(self, min_slot_weight=None):
+        """初始化/支持情况、两两余弦相似度与范数（供服务器侧记录）。
+
+        ``min_slot_weight`` 只在调用方给出时才计算 ``supported_slots``——"有效原型"必须
+        按累计权重阈值定义，阈值是实验前固定的量，因此没有默认值。
+        """
         filled = self._filled_fault_mask()
         ones = self.fault_prototypes[filled]
         pairwise = None
         if ones.shape[0] >= 2:
             unit = torch.nn.functional.normalize(ones, dim=1)
             pairwise = (unit @ unit.t()).tolist()
-        return {
+        report = {
             "normal_filled": self.has_normal,
-            "effective_fault_slots": self.effective_fault_slots(),
-            "empty_fault_slots": int((~filled).sum().item()),
+            "initialized_slots": self.initialized_slots(),
+            "uninitialized_slots": int((~filled).sum().item()),
             "fault_slot_weights": self.fault_weights.tolist(),
             "normal_norm": float(self.normal_prototype.norm().item()),
             "fault_norms": [float(value) for value in self.fault_prototypes.norm(dim=1).tolist()],
@@ -358,6 +380,10 @@ class PrototypeBank(nn.Module):
             "init_strategy": self.init_strategy,
             "init_seed": self.init_seed,
         }
+        if min_slot_weight is not None:
+            report["supported_slots"] = self.supported_slots(min_slot_weight)
+            report["min_slot_weight"] = float(min_slot_weight)
+        return report
 
     # ------------------------------------------------------- 本地软分配（客户端）
     def assign_fault(self, fault_class_means):
@@ -408,7 +434,7 @@ class PrototypeBank(nn.Module):
         权重，不含逐 fine 类向量、类别标识或类别数量。更新规则固定为
         $\\sum_i S_{i,m}/\\sum_i N_{i,m}$（加权均值）**并归一化到单位范数**——原型的尺度
         约定见模块文档；每个客户端的统计量在累加前都做一次完整校验（键、形状、有限性、
-        权重非负），服务器不信任客户端送来的数值。
+        权重非负、**零权重不得携带非零加权和**），服务器不信任客户端送来的数值。
         """
         if not stats_list:
             raise ValueError("没有收到任何统计量")
@@ -432,10 +458,14 @@ class PrototypeBank(nn.Module):
                                                    device=device).reshape(-1)
                 count = float(torch.as_tensor(stats["normal_count"],
                                               dtype=torch.float32).item())
-                # 上行的已经是加权和 S_i 与权重 N_i，服务器只累加再相除（不能再乘一次权重）
-                normal_sum = normal_sum + entry_normal_sum.detach()
+                # 上行的已经是加权和 S_i 与权重 N_i，服务器只累加再相除（不能再乘一次权重）。
+                # 再按权重掩一次：权重为 0 的 slot 既不进分子也不进分母，
+                # 即使上游校验被绕过，零权重也带不动原型。
+                normal_mask = 1.0 if count > 0 else 0.0
+                normal_sum = normal_sum + entry_normal_sum.detach() * normal_mask
                 normal_count += count
-                slot_sum = slot_sum + entry_slot_sum.detach()
+                slot_mask = (entry_slot_count.detach() > 0).to(entry_slot_sum.dtype)
+                slot_sum = slot_sum + entry_slot_sum.detach() * slot_mask.unsqueeze(1)
                 slot_count = slot_count + entry_slot_count.detach()
 
             updated = {"normal": False, "fault_slots": [], "empty_fault_slots": [],
@@ -469,7 +499,7 @@ class PrototypeBank(nn.Module):
 
             # 更新后一次性记录多样性，坍塌由调用方按预先固定的阈值判定
             updated["max_pairwise_cosine"] = self.max_pairwise_cosine()
-            updated["effective_fault_slots"] = self.effective_fault_slots()
+            updated["initialized_slots"] = self.initialized_slots()
         return updated
 
     def state(self):
@@ -486,12 +516,31 @@ class PrototypeBank(nn.Module):
 
 
 # ------------------------------------------------------------------ 损失助手
+# $\mathcal L_{match}$ 的匹配口径。公共原型是**单位范数方向锚点**，所以这里采用
+# cosine_direction：先把类均值与软组合各自归一化到单位范数，再算欧氏距离。
+# 于是同一方向、不同模长的类均值得到完全相同的损失（尺度不参与匹配）。
+# 若之后要让尺度也参与匹配，必须另立一项并做消融，不能悄悄改回未归一化的欧氏距离。
+MATCH_CONVENTION = "cosine_direction"
+
+
+def _direction(tensor, what):
+    """归一化到单位范数（方向）；遇到零向量直接报错，不用零向量顶替。"""
+    norm = tensor.norm(dim=1, keepdim=True)
+    if bool((norm <= 0).any()):
+        raise ValueError("%s 里有零向量，无法做方向匹配" % what)
+    return tensor / norm
+
+
 def prototype_match_loss(shared_class_means, class_indices, class_counts, projection, bank):
-    """$\\mathcal L_{match}$：fine 类共享均值与公共原型的距离（按类样本数加权）。
+    """$\\mathcal L_{match}$：fine 类共享均值与公共原型的**方向**距离（按类样本数加权）。
 
     ``shared_class_means`` 的第 $r$ 行对应本地 fine 类 ``class_indices[r]``；调用方
     **只传本轮实际出现的类**，缺席的类直接不参与，不用零向量代替。正常类匹配 $p_N$，
     故障类匹配软组合 $\\sum_m a_{c,m}p_F^m$。
+
+    匹配口径见 :data:`MATCH_CONVENTION`（``cosine_direction``）：两边都归一化后比较方向，
+    因此**不约束表征模长**——同一方向、模长 1/2/10 的类均值得到同一个损失，不会像未归一化的
+    欧氏距离那样顺带把 $\\|q\\|$ 拉向 1。代价是尺度信息被丢弃；要让尺度重新参与必须另立一项。
     """
     if not bank.has_normal:
         raise RuntimeError("正常原型还没有初始化，无法计算 prototype match loss")
@@ -502,29 +551,40 @@ def prototype_match_loss(shared_class_means, class_indices, class_counts, projec
         raise ValueError("没有任何 fine 类参与 prototype match loss")
     if means.shape[1] != bank.embedding_dim:
         raise ValueError("类均值维度应为 %d，实际 %d" % (bank.embedding_dim, means.shape[1]))
+    if not bool(torch.isfinite(means).all()):
+        raise ValueError("类均值含非有限值")
 
-    indices = torch.as_tensor(class_indices).long().reshape(-1)
-    counts = torch.as_tensor(class_counts, dtype=torch.float32).reshape(-1)
+    device = means.device
+    # 下标、计数、coarse 掩码全部显式放到 means 所在设备：计数常由 Python 列表/CPU 张量构造，
+    # 训练时 means 在 CUDA 上，不搬会直接设备冲突。
+    indices = torch.as_tensor(class_indices, dtype=torch.long, device=device).reshape(-1)
+    counts = torch.as_tensor(class_counts, dtype=torch.float32, device=device).reshape(-1)
     if indices.numel() != means.shape[0] or counts.numel() != means.shape[0]:
         raise ValueError("class_indices/class_counts 长度必须与类均值行数 %d 一致（实际 %d/%d）"
                          % (means.shape[0], indices.numel(), counts.numel()))
+    if not bool(torch.isfinite(counts).all()):
+        raise ValueError("class_counts 含非有限值")
+    if bool((counts < 0).any()):
+        raise ValueError("class_counts 不能为负，实际 %s" % counts.tolist())
     if float(counts.sum().item()) <= 0:
         raise ValueError("类样本数之和必须为正")
 
     coarse = torch.tensor([projection.coarse_label(int(value)) for value in indices.tolist()],
-                          dtype=torch.long)
+                          dtype=torch.long, device=device)
     weight = counts / counts.sum()
 
     normal_rows = coarse == COARSE_NORMAL
     fault_rows = coarse == COARSE_FAULT
     loss = means.new_zeros(())
     if bool(normal_rows.any()):
-        target = bank.normal_prototype.to(means.device).unsqueeze(0)
-        distance = ((means[normal_rows] - target) ** 2).sum(dim=1)
+        target = bank.normal_prototype.to(device).unsqueeze(0)
+        distance = ((_direction(means[normal_rows], "正常类均值")
+                     - _direction(target.to(means.dtype), "正常原型")) ** 2).sum(dim=1)
         loss = loss + (weight[normal_rows] * distance).sum()
     if bool(fault_rows.any()):
         composed = bank.soft_compose(means[fault_rows])
-        distance = ((means[fault_rows] - composed) ** 2).sum(dim=1)
+        distance = ((_direction(means[fault_rows], "故障类均值")
+                     - _direction(composed, "故障软组合")) ** 2).sum(dim=1)
         loss = loss + (weight[fault_rows] * distance).sum()
     return loss
 
@@ -548,56 +608,72 @@ def residual_budget_loss(private_embeddings, residual_budget):
 
 
 # ------------------------------------------- 客户端：上行 slot 统计量（C2）
-def collect_slot_stats(embed_fn, train_loader, bank, projection):
+def collect_slot_stats(embed_fn, train_loader, bank, projection, module):
     """按 fine 类在本地聚合并汇总成固定形状的父语义/slot 统计量。
 
     ``embed_fn(batch) -> (shared_embedding, private_embedding)``，两个张量都是 ``[B, D]``。
+    ``module`` 是 ``embed_fn`` 用到的 ``nn.Module``（通常是模型本身），**必填**：
+    ``torch.no_grad()`` 只切断计算图，既不会关闭 dropout，也不会阻止 BatchNorm 更新
+    running 统计量。本函数会先 ``eval()`` 再遍历，结束后恢复原先的训练模式。
+
     返回的字典只含 :meth:`PrototypeBank.stat_keys` 里的四个键，形状与本地 $K_i$ 无关，
-    不含逐 fine 类向量、类别名或类别数量——服务器侧不需要、也不能知道这些。
+    不含逐 fine 类向量、类别名或类别数量——服务器侧不需要、也不能知道这些；全部张量
+    已 ``detach``，不带 ``grad_fn``。
     """
+    if not isinstance(module, torch.nn.Module):
+        raise TypeError("module 必须是 nn.Module（用于切换/恢复 eval 模式），当前收到 %r"
+                        % type(module))
     device = bank.normal_prototype.device
     dim = bank.embedding_dim
     num_classes = projection.num_classes
     class_sum = torch.zeros(num_classes, dim, device=device)
     class_count = torch.zeros(num_classes, device=device)
 
-    # 统计遍历是**无梯度**的：共享表征只要可训练，就绝不能把训练图带进上行统计量。
-    with torch.no_grad():
-        for batch in train_loader:
-            shared, _private = embed_fn(batch)
-            shared = torch.as_tensor(shared, dtype=torch.float32, device=device).detach()
-            labels = batch[1].reshape(-1).long().to(device)
-            if shared.shape[0] != labels.shape[0]:
-                raise ValueError("共享表征的样本数 %d 与标签数 %d 不一致"
-                                 % (shared.shape[0], labels.shape[0]))
-            class_sum.index_add_(0, labels, shared)
-            class_count.index_add_(0, labels, torch.ones_like(labels, dtype=torch.float32))
+    was_training = bool(module.training)
+    module.eval()
+    try:
+        # 统计遍历是**无梯度 + eval 模式**的：可训练表征不能把训练图带进上行统计量，
+        # dropout / BN running 统计也不能因为这次遍历而被改动。
+        with torch.no_grad():
+            for batch in train_loader:
+                shared, _private = embed_fn(batch)
+                shared = torch.as_tensor(shared, dtype=torch.float32, device=device).detach()
+                labels = batch[1].reshape(-1).long().to(device)
+                if shared.shape[0] != labels.shape[0]:
+                    raise ValueError("共享表征的样本数 %d 与标签数 %d 不一致"
+                                     % (shared.shape[0], labels.shape[0]))
+                class_sum.index_add_(0, labels, shared)
+                class_count.index_add_(0, labels,
+                                       torch.ones_like(labels, dtype=torch.float32))
 
-        present = [c for c in range(num_classes) if float(class_count[c].item()) > 0]
-        if not present:
-            raise RuntimeError("TRAIN 里没有任何样本，无法生成 slot 统计量")
-        means = dict((c, class_sum[c] / class_count[c]) for c in present)
+            present = [c for c in range(num_classes) if float(class_count[c].item()) > 0]
+            if not present:
+                raise RuntimeError("TRAIN 里没有任何样本，无法生成 slot 统计量")
+            means = dict((c, class_sum[c] / class_count[c]) for c in present)
 
-        stats = {
-            "normal_sum": torch.zeros(dim, device=device),
-            "normal_count": torch.zeros((), device=device),
-            "fault_slot_sum": torch.zeros(bank.num_fault_prototypes, dim, device=device),
-            "fault_slot_count": torch.zeros(bank.num_fault_prototypes, device=device),
-        }
+            stats = {
+                "normal_sum": torch.zeros(dim, device=device),
+                "normal_count": torch.zeros((), device=device),
+                "fault_slot_sum": torch.zeros(bank.num_fault_prototypes, dim, device=device),
+                "fault_slot_count": torch.zeros(bank.num_fault_prototypes, device=device),
+            }
 
-        if projection.normal_index in means:
-            count = class_count[projection.normal_index]
-            stats["normal_sum"] = means[projection.normal_index] * count
-            stats["normal_count"] = count
+            if projection.normal_index in means:
+                count = class_count[projection.normal_index]
+                stats["normal_sum"] = means[projection.normal_index] * count
+                stats["normal_count"] = count
 
-        fault_classes = [c for c in projection.fault_class_indices if c in means]
-        if fault_classes:
-            fault_means = torch.stack([means[c] for c in fault_classes], dim=0)
-            assignment = bank.assign_fault(fault_means)          # [C_F, M]
-            counts = torch.stack([class_count[c] for c in fault_classes], dim=0)  # [C_F]
-            weighted = assignment * counts.unsqueeze(1)          # n_c * a_{c,m}
-            stats["fault_slot_sum"] = weighted.t() @ fault_means  # [M, D]
-            stats["fault_slot_count"] = weighted.sum(dim=0)       # [M]
+            fault_classes = [c for c in projection.fault_class_indices if c in means]
+            if fault_classes:
+                fault_means = torch.stack([means[c] for c in fault_classes], dim=0)
+                assignment = bank.assign_fault(fault_means)          # [C_F, M]
+                counts = torch.stack([class_count[c] for c in fault_classes], dim=0)  # [C_F]
+                weighted = assignment * counts.unsqueeze(1)          # n_c * a_{c,m}
+                stats["fault_slot_sum"] = weighted.t() @ fault_means  # [M, D]
+                stats["fault_slot_count"] = weighted.sum(dim=0)       # [M]
+    finally:
+        # 无论遍历是否成功，都要把调用方模型恢复到原来的训练模式
+        module.train(was_training)
 
     # 返回前再 detach 一次：即使调用方在有梯度的上下文里调用，上行张量也不带 grad_fn
     return dict((key, value.detach()) for key, value in stats.items())
@@ -644,6 +720,20 @@ def check_stat_shapes(stats, bank):
         value = torch.as_tensor(stats[key], dtype=torch.float32)
         if not bool(torch.isfinite(value).all()):
             raise ValueError("%s 含非有限值" % key)
+
+    # 零权重不得携带非零加权和：否则分子被污染而分母不变，单个客户端就能把原型拽走
+    normal_sum = torch.as_tensor(stats["normal_sum"], dtype=torch.float32)
+    if float(count) == 0.0 and float(normal_sum.norm().item()) != 0.0:
+        raise ValueError("normal_count=0 但 normal_sum 的范数为 %.4f（零权重不能携带加权和）"
+                         % float(normal_sum.norm().item()))
+    zero_slots = torch.nonzero(slot_count == 0).reshape(-1)
+    if zero_slots.numel():
+        slot_sum = torch.as_tensor(stats["fault_slot_sum"], dtype=torch.float32)
+        bad = [int(index) for index in zero_slots.tolist()
+               if float(slot_sum[index].norm().item()) != 0.0]
+        if bad:
+            raise ValueError("fault_slot_count 为 0 但对应 slot %s 的加权和非零"
+                             "（零权重不能携带加权和）" % bad)
     return True
 
 
@@ -656,6 +746,7 @@ def make_public_summary(bank):
     return {
         "prototypes": bank.state(),
         "stats_keys": list(PrototypeBank.stat_keys()),
+        "match_convention": MATCH_CONVENTION,
         "spec": "FEDCOSP_METHOD_SPEC.md §4 M2",
         "tbd": ["fault_prototypes(M)", "prototype_temperature", "residual_budget",
                 "loss_weights", "topology_anchor"],
