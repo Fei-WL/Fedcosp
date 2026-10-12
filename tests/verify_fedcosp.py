@@ -9,6 +9,9 @@
 * §9.4 原型检查：上行字典只含 normal 与 $M$ 个 Fault slot 的加权和/权重，
   维度、范数、空 slot 与有效 slot 数都被检查。
 
+另外覆盖三条来自代码复查的回归：**冷启动非对称初始化与多样性断言**、**统计收集/服务器
+更新的无梯度边界**、**服务器对异常统计量的拒绝**，以及公开摘要与本地摘要的字段边界。
+
 这是工程自检，不是实验结果。用法::
 
     python tests/verify_fedcosp.py --root E:/Code/RotateBearing --setting Setting2
@@ -34,6 +37,8 @@ from models.fedcosp_modules import (  # noqa: E402
     check_stat_shapes,
     collect_slot_stats,
     detach_stats,
+    make_local_summary,
+    make_public_summary,
     normal_class_index,
     prototype_match_loss,
     residual_budget_loss,
@@ -52,12 +57,26 @@ def expect_raises(name, exception, callable_, detail=""):
     try:
         callable_()
     except exception as exc:  # noqa: BLE001
-        record(name, True, "%s: %s" % (type(exc).__name__, str(exc)[:70]))
+        record(name, True, "%s: %s" % (type(exc).__name__, str(exc)[:64]))
         return
     except Exception as exc:  # noqa: BLE001
         record(name, False, "抛出了非预期异常 %s: %s" % (type(exc).__name__, exc))
         return
     record(name, False, "没有抛出异常" + (("；" + detail) if detail else ""))
+
+
+def client_stats(bank, normal_mean, normal_count, fault_means, fault_counts):
+    """模拟一个客户端按**给定原型库**做软分配后上行统计量。"""
+    fault_means = torch.as_tensor(fault_means, dtype=torch.float32)
+    fault_counts = torch.as_tensor(fault_counts, dtype=torch.float32)
+    assignment = bank.assign_fault(fault_means)
+    weighted = assignment * fault_counts.unsqueeze(1)
+    return {
+        "normal_sum": torch.as_tensor(normal_mean, dtype=torch.float32) * float(normal_count),
+        "normal_count": torch.tensor(float(normal_count)),
+        "fault_slot_sum": weighted.t() @ fault_means,
+        "fault_slot_count": weighted.sum(dim=0),
+    }
 
 
 # ------------------------------------------------------------------ C1 语义投影
@@ -149,7 +168,6 @@ def check_projection_on_real_data(cfg, root, base_dir, setting, clients):
                bool(torch.allclose(projection.matrix.sum(dim=0),
                                    torch.ones(projection.num_classes))),
                "%d 列" % projection.num_classes)
-        # 数据集自带的 semantic_y 必须与投影结果一致（两条独立路径互证）
         semantic = torch.as_tensor(dataset.labels.reshape(-1)).long()
         derived = torch.tensor([dataset.semantic_map[int(value)] for value in semantic.tolist()])
         record("%s：投影与数据集 semantic_map 一致" % client_id,
@@ -161,41 +179,119 @@ def check_projection_on_real_data(cfg, root, base_dir, setting, clients):
     return datasets, projections
 
 
+# --------------------------------------------------- C2 冷启动与非对称初始化（复查 P1）
+def check_cold_start():
+    print("\n3. C2 冷启动：非对称初始化、可复现性与多样性断言")
+    dim, slots = 8, 3
+    bank = PrototypeBank(dim, slots, temperature=0.1, init_strategy="orthogonal_seeded",
+                         init_seed=0)
+
+    record("冷启动后故障 slot 立刻可用（不再需要先有统计量才能收集统计量）",
+           bank.effective_fault_slots() == slots and not bank.has_normal,
+           "effective=%d normal_filled=%s" % (bank.effective_fault_slots(), bank.has_normal))
+    record("初始化是非对称的：最大两两余弦≈0",
+           abs(bank.max_pairwise_cosine()) < 1e-6,
+           "max cos=%.2e" % bank.max_pairwise_cosine())
+    record("初始化即为单位范数",
+           all(abs(value - 1.0) < 1e-5 for value in bank.diagnostics()["fault_norms"]),
+           str([round(value, 5) for value in bank.diagnostics()["fault_norms"]]))
+    record("多样性断言：正交初始化通过", bool(bank.assert_diverse(0.5)), "阈值 0.5")
+
+    repeat = PrototypeBank(dim, slots, temperature=0.1, init_strategy="orthogonal_seeded",
+                           init_seed=0)
+    record("同一 init_seed 完全可复现",
+           bool(torch.equal(bank.fault_prototypes, repeat.fault_prototypes)), "")
+    other = PrototypeBank(dim, slots, temperature=0.1, init_strategy="orthogonal_seeded",
+                          init_seed=7)
+    record("不同 init_seed 给出不同方向",
+           not bool(torch.allclose(bank.fault_prototypes, other.fault_prototypes)), "")
+
+    # 复现旧坍塌：三个 slot 设为同一向量
+    collapsed = PrototypeBank(dim, slots, temperature=0.1, init_strategy="lazy")
+    with torch.no_grad():
+        collapsed.fault_prototypes.copy_(torch.ones(slots, dim))
+        collapsed.fault_filled.fill_(True)
+    expect_raises("全同初始化被多样性断言抓到", AssertionError,
+                  lambda: collapsed.assert_diverse(0.5))
+    expect_raises("多样性断言必须显式给阈值（无默认值）", TypeError,
+                  lambda: bank.assert_diverse())
+
+    lazy = PrototypeBank(dim, slots, temperature=0.1, init_strategy="lazy")
+    expect_raises("lazy 策略下未初始化就软分配会报错", RuntimeError,
+                  lambda: lazy.assign_fault(torch.randn(2, dim)))
+    expect_raises("故障原型数超过 embedding 维度时拒绝正交初始化", ValueError,
+                  lambda: PrototypeBank(4, 6, temperature=0.1))
+
+    # bootstrap_from_means：数据驱动的确定性初始化，不给多个 slot 复制同一个向量
+    means = torch.stack([torch.eye(dim)[index] for index in range(3)])
+    boot = PrototypeBank(dim, slots, temperature=0.1, init_strategy="lazy")
+    boot.bootstrap_from_means(means)
+    record("bootstrap_from_means 确定性填充且不复制同一向量",
+           boot.effective_fault_slots() == slots and boot.max_pairwise_cosine() < 1e-6,
+           "max cos=%.2e" % boot.max_pairwise_cosine())
+    fewer = PrototypeBank(dim, 4, temperature=0.1, init_strategy="lazy")
+    fewer.bootstrap_from_means(means)
+    record("类别数少于 slot 数时只填前几个 slot，其余留空",
+           fewer.effective_fault_slots() == 3 and 3 in [
+               index for index in range(4) if not bool(fewer.fault_filled[index])],
+           "effective=%d" % fewer.effective_fault_slots())
+
+    # 坍塌为什么不可逆：全同初始化下软分配均匀 -> 每个 slot 拿到同一个均值
+    normal_mean = torch.eye(dim)[dim - 1]
+    fault_means = torch.stack([torch.eye(dim)[0], torch.eye(dim)[1]])
+    fault_counts = torch.tensor([3.0, 2.0])
+    collapsed_update = collapsed.update_from_stats(
+        [client_stats(collapsed, normal_mean, 5.0, fault_means, fault_counts)])
+    record("全同初始化更新后仍然坍塌（旧失败模式可复现）",
+           collapsed.max_pairwise_cosine() > 0.99,
+           "max cos=%.4f slots=%s" % (collapsed.max_pairwise_cosine(),
+                                      [round(v, 3) for v in collapsed.fault_prototypes[:, 0].tolist()]))
+    bank_update = bank.update_from_stats(
+        [client_stats(bank, normal_mean, 5.0, fault_means, fault_counts)])
+    record("正交初始化更新后 slot 仍然分散",
+           bank.max_pairwise_cosine() < 0.99,
+           "max cos=%.4f 更新=%s" % (bank.max_pairwise_cosine(),
+                                     {k: v for k, v in bank_update.items()
+                                      if k in ("fault_slots", "empty_fault_slots")}))
+
+
 # ------------------------------------------------------------ C2 原型库与损失
 def check_prototype_bank():
-    print("\n3. C2 公共原型：软分配、统计量更新与空 slot")
-    torch.manual_seed(0)
+    print("\n4. C2 公共原型：软分配、统计量更新、单位范数与空 slot")
     dim, slots = 8, 3
-    bank = PrototypeBank(dim, slots, temperature=0.1)
-    record("初始状态：正常原型与故障原型都未填充",
-           not bank.has_normal and bank.effective_fault_slots() == 0,
-           "empty slots=%d" % slots)
-    expect_raises("未初始化时不能做软分配", RuntimeError,
-                  lambda: bank.assign_fault(torch.randn(2, dim)))
-
-    # 两个故障中心：slot0 附近与 slot1 附近
     center_a = torch.tensor([1.0] + [0.0] * (dim - 1))
     center_b = torch.tensor([0.0, 1.0] + [0.0] * (dim - 2))
     normal_center = torch.tensor([0.0] * (dim - 1) + [1.0])
 
+    # 用 lazy + bootstrap 只填两个 slot，第三个留空——空 slot 的语义需要真的有空格才测得到
+    bank = PrototypeBank(dim, slots, temperature=0.1, init_strategy="lazy")
+    bank.bootstrap_from_means(torch.stack([center_a, center_b]))
+    record("bootstrap 只填了两个 slot，第三个为空",
+           bank.effective_fault_slots() == 2 and not bool(bank.fault_filled[2]),
+           "effective=%d" % bank.effective_fault_slots())
+
     stats_client1 = {
         "normal_sum": normal_center * 10,
         "normal_count": torch.tensor(10.0),
-        "fault_slot_sum": torch.stack([center_a * 6, center_b * 4,
-                                       torch.zeros(dim)]),   # 第三个 slot 为空
+        "fault_slot_sum": torch.stack([center_a * 6, center_b * 4, torch.zeros(dim)]),
         "fault_slot_count": torch.tensor([6.0, 4.0, 0.0]),
     }
     updated = bank.update_from_stats([stats_client1])
-    record("首个统计更新完成初始化",
-           updated["normal"] and sorted(updated["fault_slots"]) == [0, 1], str(updated))
-    record("空 slot 被记录并保留未填充",
+    record("统计量更新后正常原型被填充",
+           updated["normal"] and bank.has_normal,
+           "normal_norm=%.4f" % bank.diagnostics()["normal_norm"])
+    record("本轮无数据的 slot 记录为空并保留旧值",
            updated["empty_fault_slots"] == [2] and bank.effective_fault_slots() == 2,
-           "effective=%d" % bank.effective_fault_slots())
-    record("正常原型等于加权均值",
-           bool(torch.allclose(bank.normal_prototype, normal_center, atol=1e-6)),
-           str(bank.normal_prototype.tolist()[:3]))
+           "effective=%d 空 slot=%s" % (bank.effective_fault_slots(),
+                                        updated["empty_fault_slots"]))
+    record("正常原型是归一化后的加权均值（单位范数）",
+           abs(float(bank.normal_prototype.norm()) - 1.0) < 1e-6
+           and bool(torch.allclose(bank.normal_prototype, normal_center, atol=1e-6)),
+           "norm=%.6f" % float(bank.normal_prototype.norm()))
+    record("更新前范数被记录备查",
+           abs(updated["pre_normalization_norms"]["normal"] - 1.0) < 1e-6,
+           str(dict((k, round(v, 4)) for k, v in updated["pre_normalization_norms"].items())))
 
-    # 第二个客户端：slot0 也收到权重，slot2 依然为空
     stats_client2 = {
         "normal_sum": normal_center * 5,
         "normal_count": torch.tensor(5.0),
@@ -203,17 +299,18 @@ def check_prototype_bank():
         "fault_slot_count": torch.tensor([2.0, 0.0, 0.0]),
     }
     bank.update_from_stats([stats_client1, stats_client2])
-    expected_slot0 = (center_a * 6 + center_a * 2) / 8.0
-    record("多客户端按 ΣS/ΣN 加权平均",
-           bool(torch.allclose(bank.fault_prototypes[0], expected_slot0, atol=1e-6)),
+    record("多客户端按 ΣS/ΣN 加权平均后归一化",
+           bool(torch.allclose(bank.fault_prototypes[0], center_a, atol=1e-6)),
            "slot0=%s" % [round(value, 4) for value in bank.fault_prototypes[0].tolist()[:3]])
     record("slot1 保留上一轮的值（本轮权重为 0）",
            bool(torch.allclose(bank.fault_prototypes[1], center_b, atol=1e-6)), "")
     record("slot 权重累积正确",
            [round(value, 3) for value in bank.fault_weights.tolist()] == [8.0, 4.0, 0.0],
            str(bank.fault_weights.tolist()))
+    record("全部已填充原型都是单位范数",
+           all(abs(value - 1.0) < 1e-6 for value in bank.diagnostics()["fault_norms"][:2]),
+           str([round(v, 6) for v in bank.diagnostics()["fault_norms"]]))
 
-    # 软分配：靠近 slot0 的类应该主要落到 slot0
     assignment = bank.assign_fault(torch.stack([center_a * 0.99, center_b * 0.99]))
     record("软分配是概率（每行和为 1）",
            bool(torch.allclose(assignment.sum(dim=1), torch.ones(2), atol=1e-6)),
@@ -229,16 +326,28 @@ def check_prototype_bank():
            "距离 %.4f" % float((composed[0] - center_a).norm()))
 
     report = bank.diagnostics()
-    record("诊断报告含占用率/有效 slot/范数/两两相似度",
+    record("诊断报告含占用率/有效 slot/范数/两两相似度/初始化策略",
            set(["normal_filled", "effective_fault_slots", "empty_fault_slots",
                 "fault_slot_weights", "normal_norm", "fault_norms",
-                "fault_pairwise_cosine"]) <= set(report),
+                "fault_pairwise_cosine", "max_pairwise_cosine",
+                "init_strategy", "init_seed"]) <= set(report),
            str(sorted(report)))
+    # 方向退化的 slot：均值为零向量时必须保留旧值并记录，而不是写出零向量
+    degenerate = PrototypeBank(dim, slots, temperature=0.1)
+    degenerate.update_from_stats([stats_client1])
+    before = degenerate.fault_prototypes[0].clone()
+    zero_stats = dict(stats_client1)
+    zero_stats["fault_slot_sum"] = torch.zeros(slots, dim)
+    zero_stats["fault_slot_count"] = torch.tensor([1.0, 0.0, 0.0])
+    result = degenerate.update_from_stats([zero_stats])
+    record("均值为零向量的 slot 保留旧值并被记为退化",
+           0 in result["degenerate_fault_slots"]
+           and bool(torch.allclose(degenerate.fault_prototypes[0], before)),
+           str(result["degenerate_fault_slots"]))
 
 
 def check_stat_contract():
-    print("\n4. C2 上行统计量契约（spec §9.4：不含逐 fine 类信息、形状与 K_i 无关）")
-    torch.manual_seed(1)
+    print("\n5. C2 上行统计量契约（spec §9.4 + 复查：服务器必须拒绝异常统计量）")
     dim, slots = 6, 4
     bank = PrototypeBank(dim, slots, temperature=0.2)
     bank.update_from_stats([{
@@ -249,19 +358,11 @@ def check_stat_contract():
     }])
 
     def fake_stats(num_classes, normal_index, offset):
-        """模拟一个 K_i 类客户端的上行字典。"""
         counts = torch.arange(1, num_classes + 1, dtype=torch.float32)
         means = torch.randn(num_classes, dim) + offset
-        assignment = bank.assign_fault(means[[c for c in range(num_classes)
-                                              if c != normal_index]])
         fault_rows = [c for c in range(num_classes) if c != normal_index]
-        weights = assignment * counts[fault_rows].unsqueeze(1)
-        return {
-            "normal_sum": means[normal_index] * counts[normal_index],
-            "normal_count": counts[normal_index],
-            "fault_slot_sum": weights.t() @ means[fault_rows],
-            "fault_slot_count": weights.sum(dim=0),
-        }
+        return client_stats(bank, means[normal_index], counts[normal_index],
+                            means[fault_rows], counts[fault_rows])
 
     stats4 = fake_stats(4, 0, 0.0)
     stats5 = fake_stats(5, 0, 1.0)
@@ -280,38 +381,118 @@ def check_stat_contract():
            not any(key in stats4 for key in ("class_means", "fine_prototypes", "class_names",
                                              "num_classes", "per_class")),
            str(sorted(stats4)))
-    record("统计量通过形状/有限性自检",
+    record("统计量通过形状/有限性/非负自检",
            check_stat_shapes(stats4, bank) and check_stat_shapes(stats5, bank), "")
     record("detach_stats 给出可序列化的 CPU 张量",
            all(torch.is_tensor(value) and not value.requires_grad
-               for value in detach_stats(stats4).values()), "")
+               and value.device.type == "cpu" for value in detach_stats(stats4).values()), "")
+
     expect_raises("含非法键的统计量被拒绝", ValueError,
-                  lambda: bank.update_from_stats([dict(stats4, class_names=["a"])])) 
+                  lambda: bank.update_from_stats([dict(stats4, class_names=["a"])]))
     expect_raises("缺键的统计量被拒绝", ValueError,
                   lambda: bank.update_from_stats([{"normal_sum": torch.zeros(dim)}]))
     expect_raises("normal_sum 维度错误被拒绝", ValueError,
                   lambda: bank.update_from_stats([dict(stats4, normal_sum=torch.zeros(dim + 1))]))
 
+    # 复查 P1：NaN / Inf / 负权重必须在服务器侧被拒绝，不能写坏原型
+    nan_slot = dict(stats4)
+    nan_slot["fault_slot_count"] = torch.tensor([1.0, float("nan"), 1.0, 1.0])
+    expect_raises("NaN slot 权重被拒绝（否则原型会被写成 NaN）", ValueError,
+                  lambda: bank.update_from_stats([nan_slot]))
+    inf_sum = dict(stats4)
+    inf_sum["fault_slot_sum"] = stats4["fault_slot_sum"].clone()
+    inf_sum["fault_slot_sum"][0, 0] = float("inf")
+    expect_raises("Inf 出现在 slot 加权和里被拒绝", ValueError,
+                  lambda: bank.update_from_stats([inf_sum]))
+    nan_normal = dict(stats4)
+    nan_normal["normal_sum"] = torch.full((dim,), float("nan"))
+    expect_raises("NaN 出现在正常原型加权和里被拒绝", ValueError,
+                  lambda: bank.update_from_stats([nan_normal]))
+    expect_raises("NaN normal_count 被拒绝", ValueError,
+                  lambda: bank.update_from_stats([dict(stats4, normal_count=torch.tensor(float("nan")))]))
+    negative = dict(stats4)
+    negative["fault_slot_count"] = torch.tensor([-1.0, 0.0, 1.0, 1.0])
+    expect_raises("负 slot 权重被拒绝（不能当成空 slot）", ValueError,
+                  lambda: bank.update_from_stats([negative]))
+    expect_raises("负 normal_count 被拒绝", ValueError,
+                  lambda: bank.update_from_stats([dict(stats4, normal_count=torch.tensor(-3.0))]))
+    record("被拒绝的统计量没有污染原型库",
+           bool(torch.isfinite(bank.normal_prototype).all())
+           and bool(torch.isfinite(bank.fault_prototypes).all()),
+           "normal_norm=%.4f" % bank.diagnostics()["normal_norm"])
+
+
+def check_grad_boundaries():
+    print("\n6. C2 无梯度边界（复查：统计量与服务器状态不能带训练图）")
+    dim, slots = 5, 3
+    bank = PrototypeBank(dim, slots, temperature=0.4)
+    projection = SemanticProjection(["Normal", "Inner", "Outer", "Ball"], 0, client_id="t")
+
+    class FakeLoader(object):
+        """产出两批假数据，标签覆盖 4 个类。"""
+
+        def __init__(self):
+            self.batches = []
+            for start in range(2):
+                labels = torch.tensor([[0], [1], [2], [3]])
+                x = torch.zeros(4, 8, 1)
+                mask = torch.ones(4, 8, dtype=torch.bool)
+                self.batches.append((x, labels, labels, mask))
+
+        def __iter__(self):
+            return iter(self.batches)
+
+    # 可训练的"表征器"：刻意让它参与计算图
+    weight = torch.nn.Parameter(torch.randn(4, dim))
+
+    def embed_fn(batch):
+        labels = batch[1].reshape(-1).long()
+        shared = torch.nn.functional.one_hot(labels, num_classes=4).float() @ weight
+        private = shared * 0.5
+        return shared, private
+
+    stats = collect_slot_stats(embed_fn, FakeLoader(), bank, projection)
+    record("统计量不带 grad_fn（可训练 embedding 也不会污染上行张量）",
+           all(not value.requires_grad and value.grad_fn is None for value in stats.values()),
+           str(dict((key, value.grad_fn is None) for key, value in stats.items())))
+    record("统计量在无梯度遍历下仍然正确",
+           check_stat_shapes(stats, bank) and float(stats["normal_count"]) > 0,
+           "normal_count=%.1f" % float(stats["normal_count"]))
+
+    # 先把正常原型填上，再验证更新不会给 buffer 带上计算图
+    bank.update_from_stats([stats])
+    record("服务器更新后原型 buffer 不带 grad_fn",
+           bank.normal_prototype.grad_fn is None and bank.fault_prototypes.grad_fn is None
+           and not bank.normal_prototype.requires_grad, "")
+    record("原型 buffer 的 requires_grad 仍为 False",
+           not any(buffer.requires_grad for buffer in bank.buffers()), "")
+
+    # 即便调用方在有梯度上下文里直接调用更新，也不应把图带进状态
+    graphed = dict((key, torch.as_tensor(value).clone().requires_grad_(True)
+                    if torch.as_tensor(value).is_floating_point() else value)
+                   for key, value in stats.items())
+    bank.update_from_stats([graphed])
+    record("带 requires_grad 的统计量也不会污染原型 buffer",
+           bank.normal_prototype.grad_fn is None and bank.fault_prototypes.grad_fn is None, "")
+
 
 def check_losses():
-    print("\n5. C2 损失：L_match 与 L_res（spec §9.3 的 C1/C2 部分）")
-    torch.manual_seed(2)
+    print("\n7. C2 损失：L_match 与 L_res（spec §9.3 的 C1/C2 部分）")
     dim, slots = 5, 3
     bank = PrototypeBank(dim, slots, temperature=0.5)
-    stats = {
+    bank.update_from_stats([{
         "normal_sum": torch.tensor([1.0, 0, 0, 0, 0]) * 4,
         "normal_count": torch.tensor(4.0),
         "fault_slot_sum": torch.stack([torch.tensor([0.0, 1.0, 0, 0, 0]) * 3,
                                        torch.tensor([0.0, 0.0, 1.0, 0, 0]) * 3,
                                        torch.zeros(dim)]),
         "fault_slot_count": torch.tensor([3.0, 3.0, 0.0]),
-    }
-    bank.update_from_stats([stats])
+    }])
     projection = SemanticProjection(["Normal", "Inner", "Outer", "Ball"], 0, client_id="t")
 
-    means = torch.stack([torch.tensor([1.0, 0, 0, 0, 0]),      # 与 p_N 完全一致 -> 0
-                         torch.tensor([0.0, 1.0, 0, 0, 0]),      # 落在 slot0 -> 接近 0
-                         torch.tensor([0.0, 0.0, 0.0, 1.0, 0.0])])  # 远离所有 slot -> 大
+    means = torch.stack([torch.tensor([1.0, 0, 0, 0, 0]),
+                         torch.tensor([0.0, 1.0, 0, 0, 0]),
+                         torch.tensor([0.0, 0.0, 0.0, 1.0, 0.0])])
     counts = torch.tensor([10.0, 5.0, 5.0])
     loss = prototype_match_loss(means, [0, 1, 2], counts, projection, bank)
     record("L_match 是有限值", torch.isfinite(loss).item(), "%.6f" % float(loss))
@@ -332,11 +513,14 @@ def check_losses():
                float(prototype_match_loss(means[1:2], [1], counts[1:2], projection, bank))))
     expect_raises("类均值行数与标签数不一致时报错", ValueError,
                   lambda: prototype_match_loss(means, [0, 1], counts, projection, bank))
+    expect_raises("正常原型未初始化时拒绝计算 L_match", RuntimeError,
+                  lambda: prototype_match_loss(means, [0, 1, 2], counts, projection,
+                                               PrototypeBank(dim, slots, temperature=0.5,
+                                                             init_strategy="lazy")))
 
-    residual = torch.tensor([[0.1, 0.1], [3.0, 4.0]])   # 第二个样本范数 5
+    residual = torch.tensor([[0.1, 0.1], [3.0, 4.0]])
     penalty = residual_budget_loss(residual, residual_budget=1.0)
-    expected = ((max(0.0, (0.1 ** 2 + 0.1 ** 2) ** 0.5 - 1.0) ** 2)
-                + (5.0 - 1.0) ** 2) / 2.0
+    expected = ((max(0.0, (0.1 ** 2 + 0.1 ** 2) ** 0.5 - 1.0) ** 2) + (5.0 - 1.0) ** 2) / 2.0
     record("L_res 与手算一致", abs(float(penalty) - expected) < 1e-9,
            "%.6f vs %.6f" % (float(penalty), expected))
     record("残差都在预算内时为 0",
@@ -348,76 +532,87 @@ def check_losses():
                   lambda: residual_budget_loss(residual, -1.0))
 
 
-def check_collect_slot_stats(datasets, projections):
-    print("\n6. C2 本地 slot 统计量汇总（真实数据 + 假共享表征）")
-    torch.manual_seed(3)
-    dim, slots = 4, 3
-    bank = PrototypeBank(dim, slots, temperature=0.3)
+def check_public_summary(datasets, projections):
+    print("\n8. 公开摘要与本地摘要的字段边界（复查 P2：不能泄露 fine taxonomy）")
+    bank = PrototypeBank(6, 3, temperature=0.3)
+    projection = projections[sorted(projections)[0]]
 
-    # 先由"第一个客户端"的统计量建立原型，再收集其它客户端的统计量
-    bootstrap = {}
+    public = make_public_summary(bank)
+    flat = repr(public)
+    record("公开摘要不含 class_names / 映射表 / K_i",
+           not any(key in flat for key in ("class_names", "mapping", "num_classes"))
+           and "Normal" not in flat and "ART_IR" not in flat,
+           "字段=%s" % sorted(public))
+    record("公开摘要含归一化约定与初始化策略",
+           public["prototypes"]["normalization"] == "unit_norm"
+           and "init_strategy" in public["prototypes"],
+           str(dict((key, public["prototypes"][key])
+                    for key in ("normalization", "init_strategy", "init_seed"))))
+
+    local = make_local_summary(projection, bank)
+    record("本地摘要显式标记为不可上行",
+           local["local_only"] is True and "禁止上传" in local["warning"], local["warning"])
+    record("本地摘要才含 fine taxonomy",
+           "class_names" in local["projection"] and "mapping" in local["projection"],
+           str(sorted(local["projection"])))
+    record("两种摘要的键集合不同，混用会被发现",
+           set(public) != set(local) and "projection" not in public, "")
+
+
+def check_collect_slot_stats(datasets, projections):
+    print("\n9. C2 本地 slot 统计量汇总（真实数据 + 假共享表征）")
+    dim, slots = 4, 3
+    bank = PrototypeBank(dim, slots, temperature=0.3, init_strategy="orthogonal_seeded",
+                         init_seed=0)
+    record("冷启动即可直接收集统计量（无需先手工造原型）",
+           bank.effective_fault_slots() == slots and not bank.has_normal, "")
+
+    collected = {}
     for client_id in sorted(datasets):
         projection = projections[client_id]
         loader = torch.utils.data.DataLoader(datasets[client_id]["train"], batch_size=64,
                                              shuffle=False)
 
-        def embed_fn(batch, projection=projection):
-            """假共享表征：用本地标签 + 位置构造，保证同一类聚在一起；私有残差另给一列。"""
+        def embed_fn(batch):
+            """假共享表征：同一类聚在一起（one-hot 到前几维），私有残差另给常数。"""
             labels = batch[1].reshape(-1).long()
             shared = torch.zeros(labels.shape[0], dim)
             shared[torch.arange(labels.shape[0]), labels % dim] = 1.0
-            private = torch.full((labels.shape[0], dim), 0.01)
-            return shared, private
+            return shared, torch.full((labels.shape[0], dim), 0.01)
 
-        stats = collect_slot_stats(embed_fn, loader, bank, projection) if bank.has_normal \
-            else None
-        if stats is None:
-            # 冷启动：先用当前客户端的类均值填一个临时原型库，仅为让后续统计可计算
-            loader_iter = torch.utils.data.DataLoader(datasets[client_id]["train"],
-                                                      batch_size=256, shuffle=False)
-            shared_all, labels_all = [], []
-            for batch in loader_iter:
-                shared, _private = embed_fn(batch)
-                shared_all.append(shared)
-                labels_all.append(batch[1].reshape(-1).long())
-            shared_all = torch.cat(shared_all)
-            labels_all = torch.cat(labels_all)
-            means = torch.zeros(dim)
-            for value in labels_all.unique().tolist():
-                means = means + shared_all[labels_all == value].mean(dim=0)
-            means = means / float(labels_all.unique().numel())
-            bank.update_from_stats([{
-                "normal_sum": means, "normal_count": torch.tensor(1.0),
-                "fault_slot_sum": means.unsqueeze(0).repeat(slots, 1),
-                "fault_slot_count": torch.ones(slots),
-            }])
-            stats = collect_slot_stats(embed_fn, loader, bank, projection)
-        bootstrap[client_id] = stats
+        stats = collect_slot_stats(embed_fn, loader, bank, projection)
+        collected[client_id] = stats
         record("%s：统计量通过契约检查且形状与 K_i 无关" % client_id,
                check_stat_shapes(stats, bank),
                "normal_sum%s fault_slot_sum%s"
                % (tuple(stats["normal_sum"].shape), tuple(stats["fault_slot_sum"].shape)))
+        record("%s：统计量不带梯度" % client_id,
+               all(value.grad_fn is None for value in stats.values()), "")
 
-    names = sorted(bootstrap)
+    names = sorted(collected)
     record("4 类与 5 类客户端给出同形状统计量",
-           tuple(bootstrap[names[0]]["fault_slot_sum"].shape)
-           == tuple(bootstrap[names[-1]]["fault_slot_sum"].shape),
+           tuple(collected[names[0]]["fault_slot_sum"].shape)
+           == tuple(collected[names[-1]]["fault_slot_sum"].shape),
            "%s vs %s" % (names[0], names[-1]))
     record("统计量键集与 spec 一致",
            all(sorted(item) == ["fault_slot_count", "fault_slot_sum", "normal_count",
-                                "normal_sum"] for item in bootstrap.values()), "")
+                                "normal_sum"] for item in collected.values()), "")
     record("normal_count 等于该客户端正常类样本数（抽样校验）",
-           float(bootstrap[names[0]]["normal_count"]) > 0,
-           "normal_count=%.0f" % float(bootstrap[names[0]]["normal_count"]))
+           float(collected[names[0]]["normal_count"]) > 0,
+           "normal_count=%.0f" % float(collected[names[0]]["normal_count"]))
 
-    updated = bank.update_from_stats([detach_stats(item) for item in bootstrap.values()])
+    updated = bank.update_from_stats([detach_stats(item) for item in collected.values()])
     report = bank.diagnostics()
     record("服务器能消费全部客户端的统计量",
            updated["normal"] and len(updated["fault_slots"]) >= 1,
            "非空 slot=%s 空 slot=%s" % (updated["fault_slots"], updated["empty_fault_slots"]))
-    record("更新后原型维度与范数被记录",
-           len(report["fault_norms"]) == slots and report["normal_norm"] > 0,
-           "normal_norm=%.4f" % report["normal_norm"])
+    record("更新后原型是单位范数且范数被记录",
+           abs(report["normal_norm"] - 1.0) < 1e-6
+           and all(abs(value - 1.0) < 1e-6 for value in report["fault_norms"][:1]),
+           "normal_norm=%.6f" % report["normal_norm"])
+    record("更新后记录多样性（未坍塌）",
+           updated["max_pairwise_cosine"] is None or updated["max_pairwise_cosine"] < 0.999,
+           "max_pairwise_cosine=%s" % updated["max_pairwise_cosine"])
 
 
 def main():
@@ -443,9 +638,12 @@ def main():
     check_projection_core()
     datasets, projections = check_projection_on_real_data(cfg, args.root, args.base_dir,
                                                           args.setting, clients)
+    check_cold_start()
     check_prototype_bank()
     check_stat_contract()
+    check_grad_boundaries()
     check_losses()
+    check_public_summary(datasets, projections)
     check_collect_slot_stats(datasets, projections)
 
     failed = [item for item in CHECKS if not item["passed"]]
