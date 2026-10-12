@@ -1,0 +1,266 @@
+================================================================
+[2026-10-11 22:49:49] 01_local_only on GPU 2, setting Setting2
+command: SETTING=Setting2 bash scripts/federated/01_local_only.sh 2
+================================================================
+/home/fwl/miniconda3/envs/qwen35/lib/python3.10/site-packages/transformers/utils/generic.py:311: UserWarning: torch.utils._pytree._register_pytree_node is deprecated. Please use torch.utils._pytree.register_pytree_node instead.
+  torch.utils._pytree._register_pytree_node(
+/home/fwl/miniconda3/envs/qwen35/lib/python3.10/site-packages/transformers/utils/generic.py:311: UserWarning: torch.utils._pytree._register_pytree_node is deprecated. Please use torch.utils._pytree.register_pytree_node instead.
+  torch.utils._pytree._register_pytree_node(
+Loading weights from local directory
+/home/fwl/miniconda3/envs/qwen35/lib/python3.10/site-packages/momentfm/models/moment.py:174: UserWarning: Only reconstruction head is pre-trained. Classification and forecasting heads must be fine-tuned.
+  warnings.warn("Only reconstruction head is pre-trained. Classification and forecasting heads must be fine-tuned.")
+========================================================================
+FedCoSP 联邦训练：Setting2
+========================================================================
+setting_dir     : /home/fwl/Project/dataset/RotateBearing/00Base/Setting2
+clients         : ['Client1', 'Client10', 'Client11', 'Client12', 'Client13', 'Client14', 'Client2', 'Client3', 'Client4', 'Client5', 'Client6', 'Client7', 'Client8', 'Client9']
+model_name      : MOMENT
+seq_len         : 1024
+channels        : 1
+num_class       : 2
+algorithm       : local_only
+rounds          : 100
+local_epochs    : 1
+participation   : 1.0
+seed            : 3407
+device          : cuda:0
+模型参数覆盖    : （使用默认值）
+算法 local_only，轮次上限 100，参与率 1.00，客户端 14 个，选择指标 client_macro_f1，早停 patience=10（min_rounds=5）
+[round 0] 参与者 14/14  训练样本 35760  train_loss 0.6132  client_macro_f1 0.4410  <- best
+           各客户端 VAL macro-F1: Client1=0.4680, Client10=0.4423, Client11=0.4444, Client12=0.4444, Client13=0.4444, Client14=0.4444, Client2=0.4398, Client3=0.4398, Client4=0.4396, Client5=0.4606, Client6=0.4214, Client7=0.4214, Client8=0.4209, Client9=0.4423
+[round 1] 参与者 14/14  训练样本 35760  train_loss 0.5109  client_macro_f1 0.4410
+           各客户端 VAL macro-F1: Client1=0.4680, Client10=0.4423, Client11=0.4444, Client12=0.4444, Client13=0.4444, Client14=0.4444, Client2=0.4398, Client3=0.4398, Client4=0.4396, Client5=0.4606, Client6=0.4214, Client7=0.4214, Client8=0.4209, Client9=0.4423
+[round 2] 参与者 14/14  训练样本 35760  train_loss 0.4565  client_macro_f1 0.4410
+           各客户端 VAL macro-F1: Client1=0.4680, Client10=0.4423, Client11=0.4444, Client12=0.4444, Client13=0.4444, Client14=0.4444, Client2=0.4398, Client3=0.4398, Client4=0.4396, Client5=0.4606, Client6=0.4214, Client7=0.4214, Client8=0.4209, Client9=0.4423
+[round 3] 参与者 14/14  训练样本 35760  train_loss 0.4179  client_macro_f1 0.4410
+           各客户端 VAL macro-F1: Client1=0.4680, Client10=0.4423, Client11=0.4444, Client12=0.4444, Client13=0.4444, Client14=0.4444, Client2=0.4398, Client3=0.4398, Client4=0.4396, Client5=0.4606, Client6=0.4214, Client7=0.4214, Client8=0.4209, Client9=0.4423
+[round 4] 参与者 14/14  训练样本 35760  train_loss 0.3861  client_macro_f1 0.4935  <- best
+           各客户端 VAL macro-F1: Client1=0.4680, Client10=0.4423, Client11=0.4444, Client12=0.4444, Client13=0.4444, Client14=0.4444, Client2=0.9219, Client3=0.6795, Client4=0.4396, Client5=0.4606, Client6=0.4349, Client7=0.4214, Client8=0.4209, Client9=0.4423
+[round 5] 参与者 14/14  训练样本 35760  train_loss 0.3587  client_macro_f1 0.5982  <- best
+           各客户端 VAL macro-F1: Client1=0.4680, Client10=0.4423, Client11=0.5126, Client12=0.4444, Client13=0.4444, Client14=0.4444, Client2=1.0000, Client3=0.9876, Client4=0.7184, Client5=0.4606, Client6=0.8819, Client7=0.7068, Client8=0.4209, Client9=0.4423
+[round 6] 参与者 14/14  训练样本 35760  train_loss 0.3346  client_macro_f1 0.6925  <- best
+           各客户端 VAL macro-F1: Client1=0.8628, Client10=0.4423, Client11=0.7230, Client12=0.4575, Client13=0.4444, Client14=0.4444, Client2=1.0000, Client3=1.0000, Client4=0.9897, Client5=0.4606, Client6=0.9911, Client7=0.9706, Client8=0.4666, Client9=0.4423
+[round 7] 参与者 14/14  训练样本 35760  train_loss 0.3132  client_macro_f1 0.7397  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4423, Client11=0.8612, Client12=0.5677, Client13=0.4510, Client14=0.4444, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.4606, Client6=0.9978, Client7=0.9956, Client8=0.6930, Client9=0.4423
+[round 8] 参与者 14/14  训练样本 35760  train_loss 0.2943  client_macro_f1 0.7888  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4423, Client11=0.9030, Client12=0.6958, Client13=0.4948, Client14=0.4510, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.7307, Client6=1.0000, Client7=1.0000, Client8=0.8826, Client9=0.4423
+[round 9] 参与者 14/14  训练样本 35760  train_loss 0.2776  client_macro_f1 0.8253  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4423, Client11=0.9521, Client12=0.7662, Client13=0.5233, Client14=0.4827, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9962, Client6=1.0000, Client7=1.0000, Client8=0.9495, Client9=0.4423
+[round 10] 参与者 14/14  训练样本 35760  train_loss 0.2624  client_macro_f1 0.8444  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4423, Client11=0.9630, Client12=0.8584, Client13=0.6067, Client14=0.5241, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=1.0000, Client6=1.0000, Client7=0.9978, Client8=0.9867, Client9=0.4423
+[round 11] 参与者 14/14  训练样本 35760  train_loss 0.2488  client_macro_f1 0.8513  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4423, Client11=0.9630, Client12=0.8702, Client13=0.6454, Client14=0.5677, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=0.9956, Client8=0.9956, Client9=0.4423
+[round 12] 参与者 14/14  训练样本 35760  train_loss 0.2368  client_macro_f1 0.8605  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4423, Client11=0.9758, Client12=0.9162, Client13=0.6792, Client14=0.6127, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9889, Client6=1.0000, Client7=0.9913, Client8=0.9978, Client9=0.4423
+[round 13] 参与者 14/14  训练样本 35760  train_loss 0.2258  client_macro_f1 0.8669  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4423, Client11=0.9800, Client12=0.9233, Client13=0.7246, Client14=0.6495, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9853, Client6=1.0000, Client7=0.9913, Client8=0.9978, Client9=0.4423
+[round 14] 参与者 14/14  训练样本 35760  train_loss 0.2159  client_macro_f1 0.8714  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4420, Client11=0.9781, Client12=0.9325, Client13=0.7251, Client14=0.7076, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9817, Client6=1.0000, Client7=0.9913, Client8=1.0000, Client9=0.4420
+[round 15] 参与者 14/14  训练样本 35760  train_loss 0.2070  client_macro_f1 0.8772  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4420, Client11=0.9842, Client12=0.9348, Client13=0.7853, Client14=0.7230, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9913, Client8=1.0000, Client9=0.4420
+[round 16] 参与者 14/14  训练样本 35760  train_loss 0.1989  client_macro_f1 0.8829  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4472, Client11=0.9824, Client12=0.9488, Client13=0.7915, Client14=0.7797, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9913, Client8=1.0000, Client9=0.4420
+[round 17] 参与者 14/14  训练样本 35760  train_loss 0.1914  client_macro_f1 0.8849  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4569, Client11=0.9824, Client12=0.9488, Client13=0.8096, Client14=0.7797, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9913, Client8=1.0000, Client9=0.4420
+[round 18] 参与者 14/14  训练样本 35760  train_loss 0.1847  client_macro_f1 0.8890  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4573, Client11=0.9824, Client12=0.9509, Client13=0.8213, Client14=0.8239, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9913, Client8=1.0000, Client9=0.4409
+[round 19] 参与者 14/14  训练样本 35760  train_loss 0.1785  client_macro_f1 0.8914  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4556, Client11=0.9824, Client12=0.9595, Client13=0.8365, Client14=0.8357, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9913, Client8=1.0000, Client9=0.4406
+[round 20] 参与者 14/14  训练样本 35760  train_loss 0.1728  client_macro_f1 0.8929  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4552, Client11=0.9844, Client12=0.9638, Client13=0.8447, Client14=0.8454, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9891, Client8=1.0000, Client9=0.4402
+[round 21] 参与者 14/14  训练样本 35760  train_loss 0.1676  client_macro_f1 0.8937  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4599, Client11=0.9824, Client12=0.9638, Client13=0.8447, Client14=0.8538, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9891, Client8=1.0000, Client9=0.4402
+[round 22] 参与者 14/14  训练样本 35760  train_loss 0.1628  client_macro_f1 0.8949  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4599, Client11=0.9824, Client12=0.9638, Client13=0.8510, Client14=0.8648, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9891, Client8=1.0000, Client9=0.4399
+[round 23] 参与者 14/14  训练样本 35760  train_loss 0.1584  client_macro_f1 0.8971  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4595, Client11=0.9805, Client12=0.9679, Client13=0.8641, Client14=0.8648, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9891, Client8=1.0000, Client9=0.4560
+[round 24] 参与者 14/14  训练样本 35760  train_loss 0.1543  client_macro_f1 0.8987  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4632, Client11=0.9844, Client12=0.9659, Client13=0.8718, Client14=0.8728, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9891, Client8=1.0000, Client9=0.4560
+[round 25] 参与者 14/14  训练样本 35760  train_loss 0.1506  client_macro_f1 0.8987  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4641, Client11=0.9786, Client12=0.9700, Client13=0.8718, Client14=0.8743, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9891, Client8=1.0000, Client9=0.4560
+[round 26] 参与者 14/14  训练样本 35760  train_loss 0.1472  client_macro_f1 0.8999  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4641, Client11=0.9786, Client12=0.9679, Client13=0.8743, Client14=0.8795, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9891, Client8=1.0000, Client9=0.4665
+[round 27] 参与者 14/14  训练样本 35760  train_loss 0.1440  client_macro_f1 0.9025  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4672, Client11=0.9805, Client12=0.9721, Client13=0.8818, Client14=0.8948, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9891, Client8=1.0000, Client9=0.4712
+[round 28] 参与者 14/14  训练样本 35760  train_loss 0.1410  client_macro_f1 0.9043  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4638, Client11=0.9824, Client12=0.9741, Client13=0.8818, Client14=0.9052, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9934, Client8=1.0000, Client9=0.4813
+[round 29] 参与者 14/14  训练样本 35760  train_loss 0.1381  client_macro_f1 0.9041
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4633, Client11=0.9786, Client12=0.9741, Client13=0.8843, Client14=0.8954, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9934, Client8=1.0000, Client9=0.4901
+[round 30] 参与者 14/14  训练样本 35760  train_loss 0.1355  client_macro_f1 0.9067  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4638, Client11=0.9805, Client12=0.9741, Client13=0.8940, Client14=0.9147, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9934, Client8=1.0000, Client9=0.4944
+[round 31] 参与者 14/14  训练样本 35760  train_loss 0.1332  client_macro_f1 0.9083  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4657, Client11=0.9805, Client12=0.9741, Client13=0.9059, Client14=0.9076, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9956, Client8=1.0000, Client9=0.5087
+[round 32] 参与者 14/14  训练样本 35760  train_loss 0.1308  client_macro_f1 0.9086  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4676, Client11=0.9806, Client12=0.9741, Client13=0.8988, Client14=0.9218, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9956, Client8=1.0000, Client9=0.5040
+[round 33] 参与者 14/14  训练样本 35760  train_loss 0.1287  client_macro_f1 0.9093  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4676, Client11=0.9806, Client12=0.9741, Client13=0.9059, Client14=0.9194, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9956, Client8=1.0000, Client9=0.5087
+[round 34] 参与者 14/14  训练样本 35760  train_loss 0.1267  client_macro_f1 0.9098  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4676, Client11=0.9806, Client12=0.9762, Client13=0.9059, Client14=0.9241, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9956, Client8=1.0000, Client9=0.5087
+[round 35] 参与者 14/14  训练样本 35760  train_loss 0.1248  client_macro_f1 0.9105  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4681, Client11=0.9806, Client12=0.9762, Client13=0.9105, Client14=0.9332, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9956, Client8=1.0000, Client9=0.5040
+[round 36] 参与者 14/14  训练样本 35760  train_loss 0.1230  client_macro_f1 0.9107  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4676, Client11=0.9825, Client12=0.9741, Client13=0.9105, Client14=0.9287, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9956, Client8=1.0000, Client9=0.5127
+[round 37] 参与者 14/14  训练样本 35760  train_loss 0.1213  client_macro_f1 0.9109  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4676, Client11=0.9806, Client12=0.9762, Client13=0.9105, Client14=0.9332, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5087
+[round 38] 参与者 14/14  训练样本 35760  train_loss 0.1197  client_macro_f1 0.9110  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4643, Client11=0.9825, Client12=0.9762, Client13=0.9091, Client14=0.9332, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5127
+[round 39] 参与者 14/14  训练样本 35760  train_loss 0.1182  client_macro_f1 0.9147  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5143, Client11=0.9825, Client12=0.9762, Client13=0.9128, Client14=0.9355, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5087
+[round 40] 参与者 14/14  训练样本 35760  train_loss 0.1168  client_macro_f1 0.9152  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4951, Client11=0.9825, Client12=0.9762, Client13=0.9137, Client14=0.9355, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9782, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5331
+[round 41] 参与者 14/14  训练样本 35760  train_loss 0.1154  client_macro_f1 0.9145
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.4945, Client11=0.9825, Client12=0.9762, Client13=0.9137, Client14=0.9403, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9817, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5166
+[round 42] 参与者 14/14  训练样本 35760  train_loss 0.1141  client_macro_f1 0.9177  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5107, Client11=0.9825, Client12=0.9762, Client13=0.9174, Client14=0.9403, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9817, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5418
+[round 43] 参与者 14/14  训练样本 35760  train_loss 0.1128  client_macro_f1 0.9177
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5121, Client11=0.9825, Client12=0.9762, Client13=0.9156, Client14=0.9403, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9853, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5383
+[round 44] 参与者 14/14  训练样本 35760  train_loss 0.1117  client_macro_f1 0.9184  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5207, Client11=0.9825, Client12=0.9762, Client13=0.9156, Client14=0.9425, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9853, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5375
+[round 45] 参与者 14/14  训练样本 35760  train_loss 0.1105  client_macro_f1 0.9196  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5234, Client11=0.9825, Client12=0.9762, Client13=0.9156, Client14=0.9425, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9853, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5504
+[round 46] 参与者 14/14  训练样本 35760  train_loss 0.1095  client_macro_f1 0.9187
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5164, Client11=0.9825, Client12=0.9762, Client13=0.9178, Client14=0.9403, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9853, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5461
+[round 47] 参与者 14/14  训练样本 35760  train_loss 0.1085  client_macro_f1 0.9209  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5227, Client11=0.9825, Client12=0.9762, Client13=0.9178, Client14=0.9425, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9853, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5671
+[round 48] 参与者 14/14  训练样本 35760  train_loss 0.1075  client_macro_f1 0.9195
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5200, Client11=0.9825, Client12=0.9762, Client13=0.9178, Client14=0.9425, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9853, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5512
+[round 49] 参与者 14/14  训练样本 35760  train_loss 0.1066  client_macro_f1 0.9198
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5234, Client11=0.9825, Client12=0.9762, Client13=0.9178, Client14=0.9425, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9853, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5512
+[round 50] 参与者 14/14  训练样本 35760  train_loss 0.1057  client_macro_f1 0.9210  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5242, Client11=0.9825, Client12=0.9762, Client13=0.9178, Client14=0.9425, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9853, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5671
+[round 51] 参与者 14/14  训练样本 35760  train_loss 0.1049  client_macro_f1 0.9217  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5376, Client11=0.9825, Client12=0.9762, Client13=0.9178, Client14=0.9425, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9853, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5639
+[round 52] 参与者 14/14  训练样本 35760  train_loss 0.1040  client_macro_f1 0.9215
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5207, Client11=0.9825, Client12=0.9762, Client13=0.9178, Client14=0.9425, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9853, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5784
+[round 53] 参与者 14/14  训练样本 35760  train_loss 0.1032  client_macro_f1 0.9236  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5376, Client11=0.9825, Client12=0.9762, Client13=0.9178, Client14=0.9512, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9889, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5784
+[round 54] 参与者 14/14  训练样本 35760  train_loss 0.1024  client_macro_f1 0.9236
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5284, Client11=0.9825, Client12=0.9762, Client13=0.9223, Client14=0.9512, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9889, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5824
+[round 55] 参与者 14/14  训练样本 35760  train_loss 0.1017  client_macro_f1 0.9256  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5456, Client11=0.9825, Client12=0.9762, Client13=0.9223, Client14=0.9555, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9889, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5893
+[round 56] 参与者 14/14  训练样本 35760  train_loss 0.1010  client_macro_f1 0.9250
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5384, Client11=0.9825, Client12=0.9762, Client13=0.9223, Client14=0.9512, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9889, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5932
+[round 57] 参与者 14/14  训练样本 35760  train_loss 0.1004  client_macro_f1 0.9254
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5392, Client11=0.9825, Client12=0.9782, Client13=0.9223, Client14=0.9536, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9889, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5932
+[round 58] 参与者 14/14  训练样本 35760  train_loss 0.0997  client_macro_f1 0.9255
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5325, Client11=0.9825, Client12=0.9782, Client13=0.9268, Client14=0.9555, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9889, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5942
+[round 59] 参与者 14/14  训练样本 35760  train_loss 0.0991  client_macro_f1 0.9255
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5384, Client11=0.9825, Client12=0.9782, Client13=0.9223, Client14=0.9536, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9926, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5922
+[round 60] 参与者 14/14  训练样本 35760  train_loss 0.0985  client_macro_f1 0.9292  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5650, Client11=0.9825, Client12=0.9762, Client13=0.9268, Client14=0.9555, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9926, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.6118
+[round 61] 参与者 14/14  训练样本 35760  train_loss 0.0979  client_macro_f1 0.9263
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5432, Client11=0.9825, Client12=0.9762, Client13=0.9268, Client14=0.9555, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9926, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5942
+[round 62] 参与者 14/14  训练样本 35760  train_loss 0.0973  client_macro_f1 0.9282
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5512, Client11=0.9825, Client12=0.9782, Client13=0.9377, Client14=0.9557, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9926, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5989
+[round 63] 参与者 14/14  训练样本 35760  train_loss 0.0967  client_macro_f1 0.9277
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5534, Client11=0.9844, Client12=0.9782, Client13=0.9268, Client14=0.9557, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9926, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5989
+[round 64] 参与者 14/14  训练样本 35760  train_loss 0.0962  client_macro_f1 0.9305  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5745, Client11=0.9844, Client12=0.9781, Client13=0.9377, Client14=0.9557, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9926, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.6064
+[round 65] 参与者 14/14  训练样本 35760  train_loss 0.0956  client_macro_f1 0.9281
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5512, Client11=0.9825, Client12=0.9782, Client13=0.9377, Client14=0.9595, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9926, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.5942
+[round 66] 参与者 14/14  训练样本 35760  train_loss 0.0951  client_macro_f1 0.9297
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5551, Client11=0.9844, Client12=0.9782, Client13=0.9312, Client14=0.9557, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9926, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.6201
+[round 67] 参与者 14/14  训练样本 35760  train_loss 0.0946  client_macro_f1 0.9296
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5551, Client11=0.9825, Client12=0.9782, Client13=0.9356, Client14=0.9557, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9926, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.6175
+[round 68] 参与者 14/14  训练样本 35760  train_loss 0.0942  client_macro_f1 0.9300
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5512, Client11=0.9825, Client12=0.9782, Client13=0.9377, Client14=0.9557, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.6201
+[round 69] 参与者 14/14  训练样本 35760  train_loss 0.0937  client_macro_f1 0.9306  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5633, Client11=0.9825, Client12=0.9782, Client13=0.9377, Client14=0.9576, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.6149
+[round 70] 参与者 14/14  训练样本 35760  train_loss 0.0933  client_macro_f1 0.9319  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5708, Client11=0.9844, Client12=0.9782, Client13=0.9399, Client14=0.9576, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=0.9978, Client8=1.0000, Client9=0.6211
+[round 71] 参与者 14/14  训练样本 35760  train_loss 0.0928  client_macro_f1 0.9315
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5582, Client11=0.9825, Client12=0.9802, Client13=0.9399, Client14=0.9595, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6247
+[round 72] 参与者 14/14  训练样本 35760  train_loss 0.0925  client_macro_f1 0.9311
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5559, Client11=0.9825, Client12=0.9802, Client13=0.9396, Client14=0.9595, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6211
+[round 73] 参与者 14/14  训练样本 35760  train_loss 0.0920  client_macro_f1 0.9318
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5551, Client11=0.9844, Client12=0.9802, Client13=0.9418, Client14=0.9597, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6283
+[round 74] 参与者 14/14  训练样本 35760  train_loss 0.0916  client_macro_f1 0.9326  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5671, Client11=0.9825, Client12=0.9782, Client13=0.9439, Client14=0.9595, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6283
+[round 75] 参与者 14/14  训练样本 35760  train_loss 0.0912  client_macro_f1 0.9332  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5688, Client11=0.9844, Client12=0.9802, Client13=0.9460, Client14=0.9597, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6294
+[round 76] 参与者 14/14  训练样本 35760  train_loss 0.0908  client_macro_f1 0.9340  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5819, Client11=0.9844, Client12=0.9802, Client13=0.9458, Client14=0.9618, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6258
+[round 77] 参与者 14/14  训练样本 35760  train_loss 0.0905  client_macro_f1 0.9330
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5679, Client11=0.9844, Client12=0.9802, Client13=0.9436, Client14=0.9597, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6294
+[round 78] 参与者 14/14  训练样本 35760  train_loss 0.0901  client_macro_f1 0.9344  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5791, Client11=0.9844, Client12=0.9802, Client13=0.9479, Client14=0.9639, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6294
+[round 79] 参与者 14/14  训练样本 35760  train_loss 0.0898  client_macro_f1 0.9341
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5754, Client11=0.9824, Client12=0.9802, Client13=0.9479, Client14=0.9660, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6294
+[round 80] 参与者 14/14  训练样本 35760  train_loss 0.0894  client_macro_f1 0.9348  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5855, Client11=0.9844, Client12=0.9802, Client13=0.9477, Client14=0.9639, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6294
+[round 81] 参与者 14/14  训练样本 35760  train_loss 0.0891  client_macro_f1 0.9350  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5864, Client11=0.9825, Client12=0.9802, Client13=0.9495, Client14=0.9597, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6354
+[round 82] 参与者 14/14  训练样本 35760  train_loss 0.0887  client_macro_f1 0.9367  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5864, Client11=0.9824, Client12=0.9802, Client13=0.9479, Client14=0.9639, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6560
+[round 83] 参与者 14/14  训练样本 35760  train_loss 0.0885  client_macro_f1 0.9353
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5828, Client11=0.9824, Client12=0.9802, Client13=0.9517, Client14=0.9639, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6365
+[round 84] 参与者 14/14  训练样本 35760  train_loss 0.0881  client_macro_f1 0.9360
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5864, Client11=0.9824, Client12=0.9802, Client13=0.9517, Client14=0.9639, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6436
+[round 85] 参与者 14/14  训练样本 35760  train_loss 0.0878  client_macro_f1 0.9362
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5908, Client11=0.9824, Client12=0.9802, Client13=0.9517, Client14=0.9639, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6413
+[round 86] 参与者 14/14  训练样本 35760  train_loss 0.0875  client_macro_f1 0.9364
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5855, Client11=0.9824, Client12=0.9802, Client13=0.9517, Client14=0.9660, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6470
+[round 87] 参与者 14/14  训练样本 35760  train_loss 0.0872  client_macro_f1 0.9371  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5855, Client11=0.9824, Client12=0.9802, Client13=0.9517, Client14=0.9660, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6571
+[round 88] 参与者 14/14  训练样本 35760  train_loss 0.0869  client_macro_f1 0.9362
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5864, Client11=0.9824, Client12=0.9802, Client13=0.9517, Client14=0.9660, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6435
+[round 89] 参与者 14/14  训练样本 35760  train_loss 0.0867  client_macro_f1 0.9373  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5979, Client11=0.9844, Client12=0.9802, Client13=0.9538, Client14=0.9660, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6435
+[round 90] 参与者 14/14  训练样本 35760  train_loss 0.0864  client_macro_f1 0.9383  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5979, Client11=0.9844, Client12=0.9802, Client13=0.9538, Client14=0.9660, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6571
+[round 91] 参与者 14/14  训练样本 35760  train_loss 0.0861  client_macro_f1 0.9362
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5864, Client11=0.9824, Client12=0.9802, Client13=0.9538, Client14=0.9639, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6436
+[round 92] 参与者 14/14  训练样本 35760  train_loss 0.0858  client_macro_f1 0.9356
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5799, Client11=0.9824, Client12=0.9802, Client13=0.9538, Client14=0.9660, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6402
+[round 93] 参与者 14/14  训练样本 35760  train_loss 0.0856  client_macro_f1 0.9379
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5927, Client11=0.9844, Client12=0.9802, Client13=0.9538, Client14=0.9660, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6571
+[round 94] 参与者 14/14  训练样本 35760  train_loss 0.0854  client_macro_f1 0.9379
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5846, Client11=0.9844, Client12=0.9802, Client13=0.9580, Client14=0.9660, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6604
+[round 95] 参与者 14/14  训练样本 35760  train_loss 0.0851  client_macro_f1 0.9392  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5963, Client11=0.9844, Client12=0.9802, Client13=0.9580, Client14=0.9660, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6679
+[round 96] 参与者 14/14  训练样本 35760  train_loss 0.0849  client_macro_f1 0.9371
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5865, Client11=0.9844, Client12=0.9802, Client13=0.9643, Client14=0.9660, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6424
+[round 97] 参与者 14/14  训练样本 35760  train_loss 0.0846  client_macro_f1 0.9383
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5963, Client11=0.9844, Client12=0.9802, Client13=0.9643, Client14=0.9660, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6482
+[round 98] 参与者 14/14  训练样本 35760  train_loss 0.0844  client_macro_f1 0.9388
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5979, Client11=0.9844, Client12=0.9802, Client13=0.9620, Client14=0.9660, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6571
+[round 99] 参与者 14/14  训练样本 35760  train_loss 0.0842  client_macro_f1 0.9395  <- best
+           各客户端 VAL macro-F1: Client1=1.0000, Client10=0.5963, Client11=0.9844, Client12=0.9802, Client13=0.9663, Client14=0.9660, Client2=1.0000, Client3=1.0000, Client4=1.0000, Client5=0.9963, Client6=1.0000, Client7=1.0000, Client8=1.0000, Client9=0.6637
+[final] 用各客户端自己的最佳轮次评估 TEST（macro_f1）：Client1@r7, Client10@r89, Client11@r63, Client12@r71, Client13@r99, Client14@r79, Client2@r5, Client3@r6, Client4@r7, Client5@r10, Client6@r8, Client7@r8, Client8@r14, Client9@r95
+产物目录        : /home/fwl/Project/fedcosp/outputs/Setting2_local_only_moment_seed3407
+最佳 checkpoint : /home/fwl/Project/fedcosp/outputs/Setting2_local_only_moment_seed3407/best.pt
+总耗时          : 9705.09s
+
+===============================================================
+最终 TEST（用最佳 checkpoint，只在训练结束后评估一次）
+===============================================================
+client          acc  macroF1   balAcc  faultF1      AUC       n
+---------------------------------------------------------------
+Client1      1.0000   1.0000   1.0000   1.0000   1.0000     308
+Client2      1.0000   1.0000   1.0000   1.0000   1.0000     347
+Client3      1.0000   1.0000   1.0000   1.0000   1.0000     347
+Client4      0.9885   0.9838   0.9926   0.9926   0.9982     349
+Client5      0.9961   0.9922   0.9868   0.9977   1.0000     254
+Client6      1.0000   1.0000   1.0000   1.0000   1.0000     275
+Client7      1.0000   1.0000   1.0000   1.0000   1.0000     275
+Client8      1.0000   1.0000   1.0000   1.0000   1.0000     276
+Client9      0.8184   0.6450   0.6227   0.8931   0.8846     435
+Client10     0.7862   0.5656   0.5614   0.8752   0.8393     435
+Client11     0.9772   0.9652   0.9763   0.9856   0.9986     395
+Client12     0.9873   0.9805   0.9873   0.9921   0.9992     395
+Client13     0.9797   0.9671   0.9494   0.9875   0.9967     395
+Client14     0.9316   0.8779   0.8339   0.9589   0.9968     395
+---------------------------------------------------------------
+客户端宏平均 : macro-F1 0.9270   balanced-acc 0.9222   fault-F1 0.9773   AUC 0.9795
+最差客户端   : Client10 (macro-F1 0.5656)
+总样本       : 4881（normal 1036 / fault 3845）
+轮次         : 跑满 100/100 轮，最佳第 99 轮（VAL client_macro_f1 = 0.9395）
+各客户端最佳轮次 : Client1@7, Client10@89, Client11@63, Client12@71, Client13@99, Client14@79, Client2@5, Client3@6, Client4@7, Client5@10, Client6@8, Client7@8, Client8@14, Client9@95
+
+产物 : /home/fwl/Project/fedcosp/outputs/Setting2_local_only_moment_seed3407
+       summary.json  已写出
+       rounds.json   已写出
+       run.log       已写出
+       best.pt       已写出
+       config_effective.json 已写出
+git  : 58019a6fad607ee73c02df7fb79996f6ad59b700
