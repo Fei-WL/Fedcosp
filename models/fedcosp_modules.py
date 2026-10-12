@@ -62,11 +62,25 @@ def _finite_scalar(value, name, minimum=None, maximum=None):
     return number
 
 
+def _finite_norm(tensor, what, dim=None, keepdim=False):
+    """用 **float64** 计算范数并要求结果有限。
+
+    逐元素有限**不等于**范数有限：`[3e38, 3e38]` 的每个元素都在 float32 范围内，但它的
+    float32 范数会溢出成 Inf，随后 `mean / Inf` 会把原型写成零向量。所以范数一律在
+    float64 下算，并且这里就直接拒绝非有限结果。
+    """
+    values = torch.as_tensor(tensor, dtype=torch.float64)
+    norm = values.norm(dim=dim, keepdim=keepdim) if dim is not None else values.norm()
+    if not bool(torch.isfinite(norm).all()):
+        raise ValueError("%s 的范数非有限（逐元素有限也可能溢出）" % what)
+    return norm
+
+
 def _unit_norm(vector, what):
-    """归一化到单位范数；范数为 0 时报错而不是写出零向量。"""
+    """归一化到单位范数；范数非有限或为 0 时报错，绝不写出零向量。"""
     tensor = torch.as_tensor(vector, dtype=torch.float32).reshape(-1)
-    norm = float(tensor.norm().item())
-    if not math.isfinite(norm) or norm <= 0.0:
+    norm = float(_finite_norm(tensor, what).item())
+    if norm <= 0.0:
         raise ValueError("%s 的范数为 %s，无法归一化" % (what, norm))
     return tensor / norm
 
@@ -468,10 +482,13 @@ class PrototypeBank(nn.Module):
         if not stats_list:
             raise ValueError("没有收到任何统计量")
         device = self.normal_prototype.device
-        normal_sum = torch.zeros(self.embedding_dim, device=device)
+        # 累加一律在 float64 下进行：float32 里多个合法客户端之和可能溢出成 Inf，
+        # 那样 mean/Inf 会把原型写成零向量（曾经真实发生过）。
+        normal_sum = torch.zeros(self.embedding_dim, dtype=torch.float64, device=device)
         normal_count = 0.0
-        slot_sum = torch.zeros(self.num_fault_prototypes, self.embedding_dim, device=device)
-        slot_count = torch.zeros(self.num_fault_prototypes, device=device)
+        slot_sum = torch.zeros(self.num_fault_prototypes, self.embedding_dim,
+                               dtype=torch.float64, device=device)
+        slot_count = torch.zeros(self.num_fault_prototypes, dtype=torch.float64, device=device)
 
         # 统计量只用于更新 buffer：整段在 no_grad 下进行，避免把客户端训练图带进服务器状态
         with torch.no_grad():
@@ -491,11 +508,12 @@ class PrototypeBank(nn.Module):
                 # 再按权重掩一次：权重为 0 的 slot 既不进分子也不进分母，
                 # 即使上游校验被绕过，零权重也带不动原型。
                 normal_mask = 1.0 if count > 0 else 0.0
-                normal_sum = normal_sum + entry_normal_sum.detach() * normal_mask
+                normal_sum = normal_sum + entry_normal_sum.detach().to(torch.float64) * normal_mask
                 normal_count += count
                 slot_mask = (entry_slot_count.detach() > 0).to(entry_slot_sum.dtype)
-                slot_sum = slot_sum + entry_slot_sum.detach() * slot_mask.unsqueeze(1)
-                slot_count = slot_count + entry_slot_count.detach()
+                slot_sum = slot_sum + (entry_slot_sum.detach()
+                                       * slot_mask.unsqueeze(1)).to(torch.float64)
+                slot_count = slot_count + entry_slot_count.detach().to(torch.float64)
 
             updated = {"normal": False, "fault_slots": [], "empty_fault_slots": [],
                        "degenerate_fault_slots": [], "pre_normalization_norms": {}}
@@ -506,33 +524,38 @@ class PrototypeBank(nn.Module):
             self.last_round_weights.zero_()
 
             if normal_count > 0:
-                mean = normal_sum / normal_count
-                norm = float(mean.norm().item())
-                if norm <= 0.0:
+                # 累加后的和同样要查范数（纯防御：float64 下正常输入不会溢出）
+                total_norm = float(_finite_norm(normal_sum, "累加后的 normal_sum").item())
+                if total_norm <= 0.0:
                     updated["degenerate_fault_slots"].append("normal")
                 else:
-                    self.normal_prototype.copy_(mean / norm)   # 单位范数尺度约定
+                    # 直接用"和"的方向写原型（与 均值/‖均值‖ 等价，少一次除法）；
+                    # 写回 float32 buffer 时只保留方向，尺度由单位范数约定保证
+                    self.normal_prototype.copy_(
+                        (normal_sum / total_norm).to(self.normal_prototype.dtype))
                     self.normal_weight.add_(normal_count)
                     self.normal_last_round_weight.fill_(normal_count)
                     self.normal_filled.fill_(True)
                     updated["normal"] = True
-                    updated["pre_normalization_norms"]["normal"] = norm
+                    updated["pre_normalization_norms"]["normal"] = total_norm / normal_count
 
             for slot in range(self.num_fault_prototypes):
                 if float(slot_count[slot].item()) <= 0:
                     updated["empty_fault_slots"].append(slot)   # 空 slot 保留旧值
                     continue
-                mean = slot_sum[slot] / slot_count[slot]
-                norm = float(mean.norm().item())
-                if norm <= 0.0:                                    # 方向退化，保留旧值
+                slot_norm = float(_finite_norm(slot_sum[slot],
+                                               "累加后的 fault_slot_sum[%d]" % slot).item())
+                if slot_norm <= 0.0:                                # 方向退化，保留旧值
                     updated["degenerate_fault_slots"].append(slot)
                     continue
-                self.fault_prototypes[slot].copy_(mean / norm)
+                self.fault_prototypes[slot].copy_(
+                    (slot_sum[slot] / slot_norm).to(self.fault_prototypes.dtype))
                 self.fault_weights[slot].add_(slot_count[slot])
                 self.last_round_weights[slot].copy_(slot_count[slot])
                 self.fault_filled[slot] = True
                 updated["fault_slots"].append(slot)
-                updated["pre_normalization_norms"][str(slot)] = norm
+                updated["pre_normalization_norms"][str(slot)] = \
+                    slot_norm / float(slot_count[slot].item())
 
             # 更新后一次性记录多样性，坍塌由调用方按预先固定的阈值判定
             updated["max_pairwise_cosine"] = self.max_pairwise_cosine()
@@ -561,11 +584,16 @@ MATCH_CONVENTION = "cosine_direction"
 
 
 def _direction(tensor, what):
-    """归一化到单位范数（方向）；遇到零向量直接报错，不用零向量顶替。"""
-    norm = tensor.norm(dim=1, keepdim=True)
+    """归一化到单位范数（方向）；范数非有限或有零向量都直接报错。
+
+    在 float64 下归一化：极大但逐元素有限的类均值在 float32 里求范数会溢出成 Inf，
+    `v / Inf` 会静默变成**零方向**，方向匹配就失去了意义。
+    """
+    values = torch.as_tensor(tensor, dtype=torch.float64)
+    norm = _finite_norm(values, what, dim=1, keepdim=True)
     if bool((norm <= 0).any()):
         raise ValueError("%s 里有零向量，无法做方向匹配" % what)
-    return tensor / norm
+    return (values / norm).to(torch.as_tensor(tensor).dtype)
 
 
 def prototype_match_loss(shared_class_means, class_indices, class_counts, projection, bank):
@@ -638,9 +666,10 @@ def residual_budget_loss(private_embeddings, residual_budget):
         embeddings = embeddings.unsqueeze(0)
     if embeddings.numel() == 0:
         return embeddings.new_zeros(())
-    norms = embeddings.norm(dim=1)
+    # 范数在 float64 下算：float32 里 [3e38, 3e38] 这种逐元素有限的值范数会溢出成 Inf
+    norms = _finite_norm(embeddings, "私有残差", dim=1)
     excess = torch.clamp(norms - budget, min=0.0)
-    return (excess ** 2).mean()
+    return (excess ** 2).mean().to(embeddings.dtype)
 
 
 # ------------------------------------------- 客户端：上行 slot 统计量（C2）
@@ -770,6 +799,12 @@ def check_stat_shapes(stats, bank):
         if bad:
             raise ValueError("fault_slot_count 为 0 但对应 slot %s 的加权和非零"
                              "（零权重不能携带加权和）" % bad)
+
+    # 逐元素有限还不够：float32 范数可能溢出成 Inf，随后 mean/Inf 会把原型写成零向量
+    _finite_norm(normal_sum, "normal_sum")
+    slot_sum = torch.as_tensor(stats["fault_slot_sum"], dtype=torch.float32)
+    for index in range(slot_sum.shape[0]):
+        _finite_norm(slot_sum[index], "fault_slot_sum[%d]" % index)
     return True
 
 

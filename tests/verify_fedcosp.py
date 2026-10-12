@@ -623,6 +623,99 @@ def check_hyperparameter_guards():
                   lambda: PrototypeBank(dim, slots, temperature=0.0))
 
 
+def check_norm_overflow():
+    print("\n4d. 范数溢出（复查 P1：逐元素有限 ≠ 范数有限，不能写出零向量）")
+    dim, slots = 4, 2
+    big = 3e38                      # float32 里合法的元素值
+    trap = torch.tensor([big, big, 0.0, 0.0])
+    record("构造前提：[3e38, 3e38] 逐元素有限，但 float32 范数溢出为 Inf",
+           bool(torch.isfinite(trap).all()) and not math.isfinite(float(trap.norm())),
+           "float32 norm=%s float64 norm=%.4g"
+           % (float(trap.norm()), float(trap.to(torch.float64).norm())))
+
+    bank = PrototypeBank(dim, slots, temperature=0.5)
+    stats = {
+        "normal_sum": trap.clone(), "normal_count": torch.tensor(1.0),
+        "fault_slot_sum": torch.stack([trap.clone(), trap.clone()]),
+        "fault_slot_count": torch.tensor([1.0, 1.0]),
+    }
+    record("这种统计量通过形状/有限性校验（元素确实有限）",
+           check_stat_shapes(stats, bank), "")
+
+    updated = bank.update_from_stats([stats])
+    record("更新报告为成功且两个 slot 都被写入",
+           updated["normal"] is True and sorted(updated["fault_slots"]) == [0, 1],
+           "normal=%s slots=%s" % (updated["normal"], updated["fault_slots"]))
+    record("原型是单位方向 [0.707, 0.707]，不是零向量",
+           bool(torch.allclose(bank.normal_prototype,
+                               torch.tensor([1.0, 1.0, 0.0, 0.0]) / math.sqrt(2), atol=1e-6))
+           and abs(float(bank.normal_prototype.norm()) - 1.0) < 1e-6,
+           "normal=%s norm=%.6f" % ([round(v, 4) for v in bank.normal_prototype.tolist()],
+                                    float(bank.normal_prototype.norm())))
+    record("故障原型同样不是零向量",
+           bool(torch.allclose(bank.fault_prototypes[0],
+                               torch.tensor([1.0, 1.0, 0.0, 0.0]) / math.sqrt(2), atol=1e-6))
+           and bool(torch.allclose(bank.fault_prototypes[1],
+                                   torch.tensor([1.0, 1.0, 0.0, 0.0]) / math.sqrt(2), atol=1e-6)),
+           "slot0=%s" % [round(v, 4) for v in bank.fault_prototypes[0].tolist()])
+    record("更新前范数按 float64 正确记录（不再是 Inf）",
+           math.isfinite(updated["pre_normalization_norms"]["normal"])
+           and updated["pre_normalization_norms"]["normal"] > 1e38,
+           "%.4g" % updated["pre_normalization_norms"]["normal"])
+    record("诊断里原型范数不再是 0",
+           all(abs(value - 1.0) < 1e-6 for value in bank.diagnostics()["fault_norms"]),
+           str([round(v, 6) for v in bank.diagnostics()["fault_norms"]]))
+
+    # 累加溢出：每个客户端都合法，但 float32 下多个客户端之和会溢出
+    one = {"normal_sum": torch.tensor([1.5e38, 1.5e38, 0.0, 0.0]),
+           "normal_count": torch.tensor(1.0),
+           "fault_slot_sum": torch.stack([torch.tensor([1.5e38, 1.5e38, 0.0, 0.0]),
+                                          torch.zeros(dim)]),
+           "fault_slot_count": torch.tensor([1.0, 0.0])}
+    record("构造前提：4×1.5e38 在 float32 下相加溢出为 Inf",
+           not math.isfinite(float(torch.tensor([1.5e38]) * 4)), "")
+    accumulate = PrototypeBank(dim, slots, temperature=0.5)
+    result = accumulate.update_from_stats([one] * 4)
+    record("累加在 float64 下进行：不溢出、原型仍是单位方向",
+           result["normal"] is True
+           and abs(float(accumulate.normal_prototype.norm()) - 1.0) < 1e-6
+           and bool(torch.allclose(accumulate.normal_prototype,
+                                   torch.tensor([1.0, 1.0, 0.0, 0.0]) / math.sqrt(2), atol=1e-6)),
+           "normal=%s norm=%.6f" % ([round(v, 4) for v in accumulate.normal_prototype.tolist()],
+                                    float(accumulate.normal_prototype.norm())))
+
+    # 方向匹配：极大但有限的类均值不能被静默归一化成零方向。
+    # 用一个正常原型恰为基向量 e0 的库，这样"同向"与"异向"的损失才有区分度。
+    direction_bank = PrototypeBank(dim, slots, temperature=0.5)
+    direction_bank.update_from_stats([{
+        "normal_sum": torch.tensor([1.0, 0.0, 0.0, 0.0]) * 5,
+        "normal_count": torch.tensor(5.0),
+        "fault_slot_sum": torch.stack([torch.tensor([0.0, 1.0, 0.0, 0.0]) * 3,
+                                       torch.zeros(dim)]),
+        "fault_slot_count": torch.tensor([3.0, 0.0]),
+    }])
+    record("方向测试的前提：正常原型是 e0",
+           bool(torch.allclose(direction_bank.normal_prototype,
+                               torch.tensor([1.0, 0.0, 0.0, 0.0]), atol=1e-6)),
+           str([round(v, 4) for v in direction_bank.normal_prototype.tolist()]))
+    projection = SemanticProjection(["Normal", "Inner", "Outer", "Ball"], 0, client_id="t")
+    along = float(prototype_match_loss(torch.tensor([[big, 0.0, 0.0, 0.0]]), [0], [1.0],
+                                      projection, direction_bank))
+    across = float(prototype_match_loss(torch.tensor([[0.0, big, 0.0, 0.0]]), [0], [1.0],
+                                       projection, direction_bank))
+    record("极大类均值的方向没有被清零（同向≈0、异向=2）",
+           math.isfinite(along) and math.isfinite(across) and abs(along) < 1e-6
+           and abs(across - 2.0) < 1e-6,
+           "同向 %.6f vs 异向 %.6f" % (along, across))
+
+    huge_residual = torch.tensor([[big, big]])
+    penalty = float(residual_budget_loss(huge_residual, 1.0))
+    # 范数在 float64 下算，所以不会因为范数溢出而得到 NaN；惩罚本身对天文数字的残差可以是
+    # Inf（float32 下平方溢出），那是"响亮失败"而不是静默错误。
+    record("私有残差的范数在 float64 下计算（不会静默变成 NaN）",
+           not math.isnan(penalty), "L_res=%.4g（超预算时允许很大/Inf）" % penalty)
+
+
 def check_grad_and_eval_boundaries():
     print("\n6. C2 无梯度与 eval 边界（复查：统计遍历不能带图、也不能动 dropout/BN）")
     dim, slots = 5, 3
@@ -920,6 +1013,7 @@ def main():
     check_prototype_bank()
     check_weight_semantics()
     check_hyperparameter_guards()
+    check_norm_overflow()
     check_stat_contract()
     check_grad_and_eval_boundaries()
     check_losses()
