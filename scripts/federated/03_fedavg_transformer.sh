@@ -14,8 +14,9 @@ export TMPDIR=${TMPDIR:-$HOME/tmp}
 mkdir -p "$TMPDIR"
 
 # ---------------------------------------------------------------- 数据
-CONFIG=configs/fedcosp/rotatebearing_setting2.json
-SETTING=Setting2
+# 两个 setting 共用同一份正式协议配置，只有 --setting 不同；可在外部用 SETTING= 覆盖。
+CONFIG=${CONFIG:-configs/fedcosp/rotatebearing_setting2.json}
+SETTING=${SETTING:-Setting2}
 
 # ---------------------------------------------------------------- 联邦协议
 # ROUNDS 是**上限预算**：连续 PATIENCE 轮 VAL 客户端宏平均 macro-F1 没有提升就提前停。
@@ -42,7 +43,7 @@ DROPOUT=0.1
 EMBEDDING_POSITION=all
 
 # ---------------------------------------------------------------- 产物
-OUTPUT_DIR=outputs/setting2_fedavg_transformer_seed${SEED}
+OUTPUT_DIR=outputs/${SETTING}_fedavg_transformer_seed${SEED}
 
 cd "$(dirname "$0")/../.." || exit 1
 

@@ -14,8 +14,10 @@ export TMPDIR=${TMPDIR:-$HOME/tmp}
 mkdir -p "$TMPDIR"
 
 # ---------------------------------------------------------------- 数据
-CONFIG=configs/fedcosp/rotatebearing_setting2.json
-SETTING=Setting2
+# 两个 setting 共用同一份正式协议配置，只有 --setting 不同；
+# 也可以在外部用 SETTING=Setting1 bash ... 覆盖（驱动脚本就是这么分卡的）。
+CONFIG=${CONFIG:-configs/fedcosp/rotatebearing_setting2.json}
+SETTING=${SETTING:-Setting2}
 
 # ---------------------------------------------------------------- 联邦协议
 # ROUNDS 是**上限预算**：连续 PATIENCE 轮 VAL 客户端宏平均 macro-F1 没有提升就提前停。
@@ -37,7 +39,7 @@ MODEL=MOMENT
 MODEL_PATH=$HOME/Project/fedcosp/pretrained/MOMENT-1-base
 
 # ---------------------------------------------------------------- 产物
-OUTPUT_DIR=outputs/setting2_fedavg_moment_seed${SEED}
+OUTPUT_DIR=outputs/${SETTING}_fedavg_moment_seed${SEED}
 
 cd "$(dirname "$0")/../.." || exit 1
 

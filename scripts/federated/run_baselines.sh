@@ -23,13 +23,15 @@ ROOT=$(pwd)
 
 # ------------------------------------------------------------------ 可调项
 # 每张卡 = 一个数据集 + 一个实验队列。队内串行，两张卡并行。
+# 换实验只改这两个队列，或用环境变量覆盖，例如：
+#   GPU_A_QUEUE=01_local_only GPU_B_QUEUE=01_local_only bash scripts/federated/run_baselines.sh
 GPU_A=${GPU_A:-2}
 GPU_A_SETTING=${GPU_A_SETTING:-Setting2}
-GPU_A_QUEUE=${GPU_A_QUEUE:-01_local_only}
+GPU_A_QUEUE=${GPU_A_QUEUE:-02_fedavg_moment}
 
 GPU_B=${GPU_B:-3}
 GPU_B_SETTING=${GPU_B_SETTING:-Setting1}
-GPU_B_QUEUE=${GPU_B_QUEUE:-01_local_only}
+GPU_B_QUEUE=${GPU_B_QUEUE:-02_fedavg_moment}
 
 # 队列里可以放多个实验，队内按顺序接着跑，例如：
 #   GPU_A_QUEUE="01_local_only 02_fedavg_moment"
