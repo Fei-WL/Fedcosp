@@ -78,8 +78,17 @@ class FederatedServer(object):
             self.log("注意：algorithm=%s，配置里的 fedprox_mu=%.4g 不会生效（只有 fedprox 会用）"
                      % (self.algorithm, float(federated.get("fedprox_mu", 0.0))))
 
-        # 所有客户端都从同一个初始状态起步（local_only 也依赖这一步保证起点一致）
-        self._broadcast(self.global_state)
+        if self.algorithm in ("fedavg", "fedprox") and initial_state is None:
+            raise ValueError(
+                "算法 %s 需要一份所有客户端共享的初始状态，但当前各客户端的头形状不一致"
+                "（每客户端私有类别数不同）。这种配置只能跑 local_only：多分类的联邦聚合"
+                "要先确定共享类空间，方案 §7 的设计是“共享语义头 + 客户端私有 4/5 类头”，"
+                "共享–私有模块尚未实现。" % self.algorithm)
+
+        # 所有客户端都从同一个初始状态起步（local_only 也依赖这一步保证起点一致）；
+        # 私有头形状不同时没有共同状态（initial_state 为 None），跳过下发。
+        if initial_state is not None:
+            self._broadcast(self.global_state)
 
     # ------------------------------------------------------------------ 工具
     def log(self, message):

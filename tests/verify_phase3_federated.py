@@ -35,6 +35,13 @@ import tempfile  # noqa: E402
 
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
+from sklearn.metrics import (  # noqa: E402
+    accuracy_score,
+    balanced_accuracy_score,
+    confusion_matrix,
+    f1_score,
+    roc_auc_score,
+)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -50,7 +57,11 @@ from federated.aggregation import (  # noqa: E402
     state_distance,
 )
 from federated.client import FederatedClient  # noqa: E402
-from federated.metrics import aggregate_client_metrics, binary_metrics  # noqa: E402
+from federated.metrics import (  # noqa: E402
+    aggregate_client_metrics,
+    binary_metrics,
+    multiclass_metrics,
+)
 from federated.model_io import build_model, forward_classification  # noqa: E402
 from federated.server import FederatedServer  # noqa: E402
 
@@ -509,6 +520,113 @@ def check_end_to_end(cfg, root, base_dir, setting, device, workdir):
     shutil.rmtree(second_dir, ignore_errors=True)
 
 
+# ------------------------------------------------- 10. 多分类指标与私有头
+def check_multiclass_metrics():
+    print("\n10. 多分类指标（每客户端自己的类空间）")
+    rng = np.random.default_rng(0)
+    labels = rng.integers(0, 4, size=200)
+    logits = rng.normal(size=(200, 4)) + np.eye(4)[labels] * 1.1
+    probabilities = np.exp(logits) / np.exp(logits).sum(axis=1, keepdims=True)
+    names = ["Normal", "Ball", "InnerRace", "OuterRace"]
+    metrics = multiclass_metrics(labels, probabilities, class_names=names)
+    predictions = probabilities.argmax(axis=1)
+
+    record("多分类 accuracy 与 sklearn 一致",
+           abs(metrics["accuracy"] - accuracy_score(labels, predictions)) < 1e-12)
+    record("多分类 macro-F1 与 sklearn 一致",
+           abs(metrics["macro_f1"] - f1_score(labels, predictions, average="macro",
+                                              zero_division=0)) < 1e-12)
+    record("多分类 balanced accuracy 与 sklearn 一致",
+           abs(metrics["balanced_accuracy"] - balanced_accuracy_score(labels, predictions)) < 1e-12)
+    record("多分类 OvR AUC 与 sklearn 一致",
+           abs(metrics["roc_auc"] - roc_auc_score(labels, probabilities, multi_class="ovr",
+                                                  average="macro")) < 1e-12)
+    record("混淆矩阵与 sklearn 一致",
+           metrics["confusion_matrix"] == confusion_matrix(labels, predictions,
+                                                           labels=[0, 1, 2, 3]).tolist())
+    record("逐类 F1 用类名作键",
+           sorted(metrics["per_class_f1"]) == sorted(names), str(sorted(metrics["per_class_f1"])))
+    record("最差类带类名",
+           metrics["worst_class_name_f1"] in names and 0.0 <= metrics["worst_class_f1"] <= 1.0,
+           "%s=%.4f" % (metrics["worst_class_name_f1"], metrics["worst_class_f1"]))
+
+    # 缺类退化：只有一个类时 AUC 返回 nan 而不是抛异常
+    single = multiclass_metrics(np.zeros(10, dtype=int), np.ones((10, 4)) / 4.0,
+                               class_names=names)
+    record("缺类时多分类 AUC 为 nan", single["roc_auc"] != single["roc_auc"])
+
+    summary = aggregate_client_metrics({"Client1": metrics, "Client2": metrics})
+    record("多分类也可做客户端宏平均",
+           abs(summary["client_macro_f1"] - metrics["macro_f1"]) < 1e-12,
+           "client_macro_f1=%.4f" % summary["client_macro_f1"])
+    record("逐类支持数按类名合并",
+           summary["class_support"]["Normal"] == 2 * metrics["class_support"]["Normal"],
+           str(summary["class_support"]))
+    record("混用口径时二分类支持数留空而不是算一半",
+           summary["normal_support"] is None and summary["fault_support"] is None,
+           "normal=%s fault=%s" % (summary["normal_support"], summary["fault_support"]))
+
+
+# ------------------------------------- 11. 每客户端私有头（多分类 local 口径）
+def check_private_heads(cfg, root, base_dir, setting, device, workdir):
+    print("\n11. 每客户端私有头（task.target=local）")
+    overrides = {
+        "federated": {"algorithm": "local_only", "rounds": 1, "local_epochs": 1,
+                      "participation": 1.0, "local_max_batches": 2},
+        "model": {"name": "CNNLSTM"},
+        "dataloader": {"batch_size": 32},
+        "task": {"target": "local"},
+    }
+    # Client1 = CWRU 4 类，Client3 = PU 5 类：类别数不同，必须各自一份私有头
+    clients = ["Client1", "Client3"]
+    summary, meta = run_federated(cfg, root=root, base_dir=base_dir, setting=setting,
+                                  device_spec=device, clients=clients, overrides=overrides,
+                                  output_dir=workdir)
+    record("任务口径记录为 local", meta["task_target"] == "local", str(meta["task_target"]))
+    record("每客户端类别数分别取自 desc.json",
+           meta["client_num_class"] == {"Client1": 4, "Client3": 5},
+           str(meta["client_num_class"]))
+    record("异构私有头时没有共同初始状态", meta["shared_initial_state"] is False)
+
+    per_client = summary["test_per_client"]
+    record("Client1 的指标是 4 类口径",
+           len(per_client["Client1"]["per_class_f1"]) == 4
+           and per_client["Client1"]["class_support"]["Normal"] >= 0,
+           str(sorted(per_client["Client1"]["per_class_f1"])))
+    record("Client3 的指标是 5 类口径",
+           len(per_client["Client3"]["per_class_f1"]) == 5
+           and "ART_IR" in per_client["Client3"]["per_class_f1"],
+           str(sorted(per_client["Client3"]["per_class_f1"])))
+    record("多分类结果里没有二分类专属键",
+           "fault_f1" not in per_client["Client1"], str(sorted(per_client["Client1"])))
+
+    checkpoint = torch.load(os.path.join(workdir, "best.pt"), map_location="cpu")
+    # 取每个客户端状态里输出维度等于其类别数的那个二维权重（CNNLSTM 是 classifier.2.weight，
+    # 换成别的模型时名字会变，所以按形状找而不是写死键名）
+    shapes = {}
+    for client_id, state in checkpoint["client_states"].items():
+        num = meta["client_num_class"][client_id]
+        found = [tuple(value.shape) for value in state.values()
+                 if value.ndim == 2 and int(value.shape[0]) == num]
+        shapes[client_id] = found
+    record("checkpoint 里两个客户端的分类头形状不同",
+           len(set(str(value) for value in shapes.values())) == 2, str(shapes))
+
+    # 异构私有头不能聚合：必须明确报错，不能悄悄退化成 local_only
+    try:
+        run_federated(cfg, root=root, base_dir=base_dir, setting=setting, device_spec=device,
+                      clients=clients,
+                      overrides=dict(overrides, federated=dict(overrides["federated"],
+                                                              algorithm="fedavg")),
+                      output_dir=workdir + "_fedavg")
+        raised = False
+    except ValueError as exc:
+        raised = "共享的初始状态" in str(exc)
+    record("异构私有头 + fedavg 被明确拒绝", raised,
+           "抛出 ValueError 且提示需要共享初始状态" if raised else "没有报错")
+    shutil.rmtree(workdir + "_fedavg", ignore_errors=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description="FedCoSP 第三阶段联邦学习验收")
     parser.add_argument("--config", default=os.path.join(ROOT, "configs", "fedcosp",
@@ -538,6 +656,7 @@ def main():
     check_state_flow()
     check_early_stopping()
     check_stop_metric()
+    check_multiclass_metrics()
 
     if not args.skip_end_to_end:
         # 显式建在 outputs/ 下：某些机器（例如 /tmp 写满的 A6000）Python 的临时目录会退回
@@ -550,6 +669,12 @@ def main():
             check_end_to_end(cfg, args.root, args.base_dir, args.setting, args.device, workdir)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
+        multiclass_dir = tempfile.mkdtemp(prefix=".phase3_mc_tmp_", dir=base)
+        try:
+            check_private_heads(cfg, args.root, args.base_dir, args.setting, args.device,
+                                multiclass_dir)
+        finally:
+            shutil.rmtree(multiclass_dir, ignore_errors=True)
 
     failed = [item for item in CHECKS if not item["passed"]]
     print("\n" + "=" * 72)

@@ -27,11 +27,11 @@ ROOT=$(pwd)
 #   GPU_A_QUEUE=01_local_only GPU_B_QUEUE=01_local_only bash scripts/federated/run_baselines.sh
 GPU_A=${GPU_A:-2}
 GPU_A_SETTING=${GPU_A_SETTING:-Setting2}
-GPU_A_QUEUE=${GPU_A_QUEUE:-02_fedavg_moment}
+GPU_A_QUEUE=${GPU_A_QUEUE:-01_local_only}
 
 GPU_B=${GPU_B:-3}
 GPU_B_SETTING=${GPU_B_SETTING:-Setting1}
-GPU_B_QUEUE=${GPU_B_QUEUE:-02_fedavg_moment}
+GPU_B_QUEUE=${GPU_B_QUEUE:-01_local_only}
 
 # 队列里可以放多个实验，队内按顺序接着跑，例如：
 #   GPU_A_QUEUE="01_local_only 02_fedavg_moment"

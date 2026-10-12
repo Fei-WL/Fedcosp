@@ -59,6 +59,9 @@ def parse_args():
     parser.add_argument("--base-dir", default=None, help="数据根下的中间目录，默认 00Base")
     parser.add_argument("--setting", default=None, help="Setting1 / Setting2")
     parser.add_argument("--clients", default=None, help="逗号分隔的客户端子集，例如 Client1,Client2")
+    parser.add_argument("--target", default=None,
+                        help="任务口径：shared = 共享 normal/fault 二分类（默认）；"
+                             "local = 每客户端自己的 4/5 类私有多分类头")
     # 设备与随机种子
     parser.add_argument("--device", default="auto", help="auto | cpu | cuda | cuda:N")
     parser.add_argument("--seed", type=int, default=None, help="覆盖顶层 seed")
@@ -140,6 +143,8 @@ def build_overrides(args):
         model["params"] = params
 
     overrides = {"federated": federated}
+    if args.target is not None:
+        overrides["task"] = {"target": args.target}
     evaluation = {}
     if args.patience is not None:
         evaluation["patience"] = args.patience
@@ -161,10 +166,11 @@ def build_overrides(args):
     return overrides
 
 
-def print_test_report(summary):
+def print_test_report(summary, meta=None):
     per_client = summary["test_per_client"]
+    multiclass = (meta or {}).get("task_target") == "local"
     header = "%-10s %8s %8s %8s %8s %8s %7s" % (
-        "client", "acc", "macroF1", "balAcc", "faultF1", "AUC", "n")
+        "client", "acc", "macroF1", "balAcc", "worstF1", "AUC", "n")
     print("")
     print("=" * len(header))
     print("最终 TEST（用最佳 checkpoint，只在训练结束后评估一次）")
@@ -174,19 +180,48 @@ def print_test_report(summary):
     for client_id in sorted(per_client, key=lambda name: int("".join(
             ch for ch in name if ch.isdigit()) or 0)):
         metrics = per_client[client_id]
-        print("%-10s %8.4f %8.4f %8.4f %8.4f %8.4f %7d" % (
+        # 多分类时这一列是最差类的 F1（并标注类名），二分类时是 fault F1
+        if multiclass:
+            worst = "%s=%.4f" % (metrics.get("worst_class_name_f1", "?"),
+                                 metrics.get("worst_class_f1", float("nan")))
+        else:
+            worst = "%.4f" % metrics["fault_f1"]
+        print("%-10s %8.4f %8.4f %8.4f %8s %8.4f %7d" % (
             client_id, metrics["accuracy"], metrics["macro_f1"],
-            metrics["balanced_accuracy"], metrics["fault_f1"],
+            metrics["balanced_accuracy"], worst,
             metrics["roc_auc"], metrics["samples"]))
     print("-" * len(header))
     aggregated = summary["test_summary"]
-    print("客户端宏平均 : macro-F1 %.4f   balanced-acc %.4f   fault-F1 %.4f   AUC %.4f"
-          % (aggregated["client_macro_f1"], aggregated["client_macro_balanced_accuracy"],
-             aggregated["client_macro_fault_f1"], aggregated["client_macro_roc_auc"]))
-    print("最差客户端   : %s (macro-F1 %.4f)"
-          % (aggregated["worst_client_id_f1"], aggregated["worst_client_f1"]))
-    print("总样本       : %d（normal %d / fault %d）"
-          % (aggregated["samples"], aggregated["normal_support"], aggregated["fault_support"]))
+    if multiclass:
+        print("客户端宏平均 : macro-F1 %.4f   balanced-acc %.4f   accuracy %.4f   AUC %.4f"
+              % (aggregated["client_macro_f1"], aggregated["client_macro_balanced_accuracy"],
+                 aggregated["client_macro_accuracy"], aggregated["client_macro_roc_auc"]))
+        print("最差客户端   : %s (macro-F1 %.4f)"
+              % (aggregated["worst_client_id_f1"], aggregated["worst_client_f1"]))
+        supports = aggregated.get("class_support") or {}
+        print("总样本       : %d；各类支持数 %s"
+              % (aggregated["samples"],
+                 ", ".join("%s=%d" % (name, count) for name, count in sorted(supports.items()))
+                 if supports else "（无）"))
+        worst_class = None
+        for client_id, metrics in per_client.items():
+            entry = (metrics.get("worst_class_f1"), client_id, metrics.get("worst_class_name_f1"))
+            if worst_class is None or entry[0] < worst_class[0]:
+                worst_class = entry
+        if worst_class is not None:
+            print("全局最差类   : %s@%s (F1 %.4f)"
+                  % (worst_class[2], worst_class[1], worst_class[0]))
+    else:
+        print("客户端宏平均 : macro-F1 %.4f   balanced-acc %.4f   fault-F1 %.4f   AUC %.4f"
+              % (aggregated["client_macro_f1"], aggregated["client_macro_balanced_accuracy"],
+                 aggregated["client_macro_fault_f1"], aggregated["client_macro_roc_auc"]))
+        print("最差客户端   : %s (macro-F1 %.4f)"
+              % (aggregated["worst_client_id_f1"], aggregated["worst_client_f1"]))
+        print("总样本       : %d（normal %d / fault %d）"
+              % (aggregated["samples"], aggregated["normal_support"], aggregated["fault_support"]))
+    print("任务口径     : %s（%s）"
+          % ("每客户端私有 4/5 类多分类" if multiclass else "共享 normal/fault 二分类",
+             "local" if multiclass else "shared"))
     print("轮次         : 跑满 %d/%d 轮%s，最佳第 %d 轮（VAL %s = %.4f）"
           % (summary["rounds_run"], summary["rounds"],
              "（早停触发）" if summary["stopped_early"] else "",
@@ -213,7 +248,7 @@ def main():
         device_spec=args.device, clients=clients, overrides=overrides,
         output_dir=args.output_dir)
 
-    print_test_report(summary)
+    print_test_report(summary, meta)
     directory = args.output_dir or cfg.get("output_dir") or os.path.join("outputs", "federated")
     print("")
     print("产物 : %s" % os.path.abspath(directory))

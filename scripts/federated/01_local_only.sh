@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# FedCoSP 正式实验 §6 第 1 项：每客户端 local-only 二分类基线（Setting2，MOMENT-1-base）
+# FedCoSP 正式实验 §6 第 1 项：每客户端 local-only **多分类**基线（MOMENT-1-base）
 # 用法：bash scripts/federated/01_local_only.sh <GPU_ID> [额外参数...]
 #
-# local_only 不做聚合：所有客户端从同一个初始状态出发，各自本地训练 rounds × local_epochs 个 epoch，
+# 任务口径 = local：每个客户端用**自己的** 4/5 类标签空间训一个私有诊断头
+# （CWRU 4 类、PU/SEU 5 类），类别数取自各自 desc.json。不做跨数据源的类别合并。
+# local_only 不聚合：各客户端从自己的初始化出发，各自本地训练 rounds × local_epochs 个 epoch，
 # 最后用各自的最佳 checkpoint 在各客户端 TEST 上评估。
 
 export CUDA_VISIBLE_DEVICES=${1:-2}
@@ -19,6 +21,8 @@ mkdir -p "$TMPDIR"
 # 也可以在外部用 SETTING=Setting1 bash ... 覆盖。
 CONFIG=${CONFIG:-configs/fedcosp/rotatebearing_setting2.json}
 SETTING=${SETTING:-Setting2}
+# 任务口径：local = 每客户端自己的 4/5 类私有多分类头；shared = 共享 normal/fault 二分类
+TARGET=local
 
 # ---------------------------------------------------------------- 联邦协议
 # ROUNDS 是**上限预算**；早停判据是“全部客户端都各自停滞”（每个客户端保留自己的最佳轮次）。
@@ -39,13 +43,14 @@ MODEL=MOMENT
 MODEL_PATH=$HOME/Project/fedcosp/pretrained/MOMENT-1-base
 
 # ---------------------------------------------------------------- 产物
-OUTPUT_DIR=outputs/${SETTING}_local_only_moment_seed${SEED}
+OUTPUT_DIR=outputs/${SETTING}_local_only_multiclass_moment_seed${SEED}
 
 cd "$(dirname "$0")/../.." || exit 1
 
 $PYTHON -u run_federated.py \
     --config $CONFIG \
     --setting $SETTING \
+    --target $TARGET \
     --algorithm $ALGORITHM \
     --rounds $ROUNDS \
     --local-epochs $LOCAL_EPOCHS \

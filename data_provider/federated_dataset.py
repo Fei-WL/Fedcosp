@@ -162,6 +162,11 @@ class FederatedNpyDataset(Dataset):
     def class_names(self):
         return [self.local_map[key] for key in sorted(self.local_map)]
 
+    @property
+    def num_classes(self):
+        """本客户端**本地**类别数（CWRU 4、PU/SEU 5）。多分类私有头用这个数。"""
+        return len(self.local_map)
+
     def label_counts(self):
         """返回 ``(本地标签计数, 语义标签计数)``，键为标签编号。"""
         local_values, local_counts = np.unique(self.labels, return_counts=True)

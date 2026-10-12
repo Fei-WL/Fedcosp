@@ -5,10 +5,18 @@
 * 数据：:func:`data_provider.federated_data.build_client_loaders` 建 14/5 个客户端的
   TRAIN / VAL / TEST DataLoader；
 * 模型：按 ``model.name`` 从 ``models/`` 取分类模型，形状由数据决定（``seq_len``、
-  通道数、共享任务类别数 = 2）；每个客户端一份独立副本；
+  通道数、类别数）；每个客户端一份独立副本；
 * 训练：:class:`federated.client.FederatedClient` + :class:`federated.server.FederatedServer`；
 * 产物：``summary.json``、``rounds.json``、``run.log`` 和最佳 checkpoint ``best.pt``
   （``*.pt`` 已被 .gitignore 排除）。
+
+任务口径由 ``task.target`` 决定：
+
+* ``shared``：所有客户端共用 normal/fault 二分类语义头（类别数固定 2），初始状态一致，
+  可以做 FedAvg 聚合；
+* ``local``：每个客户端用自己的 4/5 类**私有**诊断头（类别数来自各自 ``desc.json``），
+  头形状不同则没有共同的初始状态、也不能聚合——方案 §7 的“共享语义头 + 客户端私有
+  多分类头”需要先实现共享–私有模块，当前只支持 ``local_only``。
 """
 
 import copy
@@ -83,7 +91,12 @@ def build_experiment(cfg, root=None, base_dir=None, setting=None, device_spec="a
             cfg.setdefault(section, {}).update(values)
 
     setting_dir = resolve_setting_dir(cfg, root=root, base_dir=base_dir, setting=setting)
-    shared_task = str(cfg.get("task", {}).get("shared", "normal_fault"))
+    task_cfg = cfg.get("task", {})
+    target = str(task_cfg.get("target", "shared")).lower()
+    if target not in ("shared", "local"):
+        raise ValueError("不支持的 task.target %r，可选 shared / local" % target)
+
+    shared_task = str(task_cfg.get("shared", "normal_fault"))
     if shared_task not in SHARED_TASKS:
         raise ValueError("不支持的共享任务 %r，当前支持：%s" % (shared_task, sorted(SHARED_TASKS)))
     num_class = SHARED_TASKS[shared_task]
@@ -98,37 +111,62 @@ def build_experiment(cfg, root=None, base_dir=None, setting=None, device_spec="a
             raise ValueError("%s 的窗口形状与其它客户端不一致：%d/%d"
                              % (client_id, dataset.sequence_length, dataset.num_features))
 
+    # 每个客户端的类别数：共享语义任务固定 2；私有诊断头用各自的 4/5 类。
+    if target == "local":
+        client_num_class = dict((client_id, loaders[client_id]["train"].dataset.num_classes)
+                                for client_id in sorted(loaders))
+    else:
+        client_num_class = dict((client_id, num_class) for client_id in sorted(loaders))
+
     device = resolve_device(device_spec)
     set_seed(cfg.get("seed"))
     model_cfg = cfg.get("model", {})
-    prototype, configs, unknown_params = build_model(model_cfg, seq_len, channels, num_class)
-    initial_state = get_trainable_state(prototype)
 
-    # 整体冻结的子模块（例如 MOMENT 骨干）在所有客户端之间共享同一个实例：
-    # 它们不参与训练也不需要各自一份副本，把 id 预先塞进 deepcopy 的 memo 里，
-    # 复制时就会直接复用对象而不是再复制一份权重。
+    # 按类别数分组构建原型：类别数相同的客户端共用一份原型，不同类别数必须是不同的头，
+    # 没法共用（CWRU 4 类、PU/SEU 5 类 → 两份原型、两份冻结骨干）。
+    prototypes = {}
+    unknown_params = []
+    for client_num in sorted(set(client_num_class.values())):
+        prototype, _configs, unknown_params = build_model(model_cfg, seq_len, channels,
+                                                         client_num)
+        prototypes[client_num] = prototype
+
+    # 整体冻结的子模块（例如 MOMENT 骨干）在同一类别数分组内共享同一个实例：
+    # 把 id 预先塞进 deepcopy 的 memo 里，复制时直接复用对象而不是再复制一份权重。
     # 前提是该子模块整体冻结；只要里面还有可训练参数，就仍然按客户端各复制一份。
-    shared_modules = {}
-    for name, module in prototype.named_children():
-        if not any(parameter.requires_grad for parameter in module.parameters()):
-            module.eval()
-            shared_modules[id(module)] = module
-
     federated_clients = {}
-    for client_id in sorted(loaders):
-        model = copy.deepcopy(prototype, dict(shared_modules))
-        federated_clients[client_id] = FederatedClient(client_id, model, loaders[client_id],
-                                                       cfg, device)
-    # 初始模型只在装配阶段用来取初始状态和共享子模块，装配完就释放
-    del prototype, shared_modules
+    for client_num, prototype in prototypes.items():
+        shared_modules = {}
+        for _name, module in prototype.named_children():
+            if not any(parameter.requires_grad for parameter in module.parameters()):
+                module.eval()
+                shared_modules[id(module)] = module
+        members = [client_id for client_id in sorted(loaders)
+                   if client_num_class[client_id] == client_num]
+        for client_id in members:
+            model = copy.deepcopy(prototype, dict(shared_modules))
+            federated_clients[client_id] = FederatedClient(client_id, model, loaders[client_id],
+                                                           cfg, device)
+        del shared_modules
+
+    # 初始状态：只有所有客户端的头形状一致时才存在“共同的起点”。
+    # 私有头类别数不同（4 与 5）时没有共同状态，交给 FederatedServer 判定能否聚合。
+    if len(set(client_num_class.values())) == 1:
+        initial_state = get_trainable_state(next(iter(prototypes.values())))
+    else:
+        initial_state = None
+    del prototypes
 
     server = FederatedServer(initial_state, federated_clients, cfg)
 
     meta = {
         "setting_dir": setting_dir,
         "setting": os.path.basename(setting_dir),
+        "task_target": target,
         "shared_task": shared_task,
         "num_class": num_class,
+        "client_num_class": client_num_class,
+        "shared_initial_state": initial_state is not None,
         "seq_len": seq_len,
         "channels": channels,
         "model_name": model_cfg.get("name"),
@@ -163,9 +201,17 @@ def run_federated(cfg, root=None, base_dir=None, setting=None, device_spec="auto
     server.log("=" * 72)
     server.log("FedCoSP 联邦训练：%s" % meta["setting"])
     server.log("=" * 72)
-    for key in ("setting_dir", "clients", "model_name", "seq_len", "channels", "num_class",
+    for key in ("setting_dir", "clients", "task_target", "shared_task", "num_class",
+                "model_name", "seq_len", "channels",
                 "algorithm", "rounds", "local_epochs", "participation", "seed", "device"):
         server.log("%-16s: %s" % (key, meta[key]))
+    if meta["task_target"] == "local":
+        counts = {}
+        for value in meta["client_num_class"].values():
+            counts[value] = counts.get(value, 0) + 1
+        server.log("%-16s: %s（每客户端私有头，不聚合）"
+                   % ("客户端类别数", ", ".join("%d 类 x%d 个客户端" % (num, count)
+                                                for num, count in sorted(counts.items()))))
     server.log("模型参数覆盖    : %s" % (meta["model_params"] or "（使用默认值）"))
     if meta["unknown_model_params"]:
         server.log("!! 配置里这些模型参数没有默认值，可能拼错：%s" % meta["unknown_model_params"])

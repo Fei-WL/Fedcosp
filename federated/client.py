@@ -17,7 +17,7 @@ import torch
 import torch.nn as nn
 
 from federated.aggregation import fedprox_penalty, get_trainable_state, load_trainable_state
-from federated.metrics import binary_metrics
+from federated.metrics import binary_metrics, multiclass_metrics
 from federated.model_io import forward_classification
 
 
@@ -44,9 +44,29 @@ class FederatedClient(object):
         self.local_max_batches = int(federated.get("local_max_batches", 0))
         self.seed = cfg.get("seed")
 
+        # 任务口径：shared = 共享语义二分类（normal/fault，用 semantic_y）；
+        # local = 本客户端自己的 4/5 类私有诊断头（用 local_y，指标为多分类）。
+        self.target = str(cfg.get("task", {}).get("target", "shared")).lower()
+        if self.target not in ("shared", "local"):
+            raise ValueError("不支持的 task.target %r，可选 shared / local" % self.target)
+
         self.criterion = nn.CrossEntropyLoss()
         self.num_examples = len(loaders["train"].dataset)
         self.model.to(device)
+
+    # ------------------------------------------------------------------ 任务口径
+    def _target_tensor(self, batch):
+        """按任务口径取标签：多分类用 local_y，共享任务用 semantic_y。"""
+        _x, local_y, semantic_y, _mask = batch
+        raw = local_y if self.target == "local" else semantic_y
+        return raw.squeeze(1).long()
+
+    def _metrics(self, labels, probabilities):
+        """按任务口径算指标。``probabilities`` 多分类时为 ``[N, C]``，二分类时为 ``[N]``。"""
+        if self.target == "local":
+            dataset = self.loaders["train"].dataset
+            return multiclass_metrics(labels, probabilities, class_names=dataset.class_names)
+        return binary_metrics(labels, probabilities)
 
     # ------------------------------------------------------------------ 训练
     def _seed_local(self, round_idx):
@@ -96,10 +116,10 @@ class FederatedClient(object):
             for step, batch in enumerate(self.loaders["train"]):
                 if self.local_max_batches and step >= self.local_max_batches:
                     break
-                x, _local_y, semantic_y, padding_mask = batch
+                x, _local_y, _semantic_y, padding_mask = batch
                 x = x.to(self.device, non_blocking=True)
                 padding_mask = padding_mask.to(self.device, non_blocking=True)
-                target = semantic_y.squeeze(1).long().to(self.device)
+                target = self._target_tensor(batch).to(self.device)
 
                 optimizer.zero_grad()
                 logits = forward_classification(self.model, x, padding_mask)
@@ -144,22 +164,26 @@ class FederatedClient(object):
         total_samples = 0
         with torch.no_grad():
             for batch in self.loaders[split]:
-                x, _local_y, semantic_y, padding_mask = batch
+                x, _local_y, _semantic_y, padding_mask = batch
                 x = x.to(self.device, non_blocking=True)
                 padding_mask = padding_mask.to(self.device, non_blocking=True)
-                target = semantic_y.squeeze(1).long().to(self.device)
+                target = self._target_tensor(batch).to(self.device)
 
                 logits = forward_classification(self.model, x, padding_mask)
                 loss = self.criterion(logits, target)
                 total_loss += float(loss.item()) * int(target.shape[0])
                 total_samples += int(target.shape[0])
 
-                fault_probability = torch.softmax(logits, dim=1)[:, 1]
+                probabilities_tensor = torch.softmax(logits, dim=1)
+                if self.target == "local":
+                    probabilities.append(probabilities_tensor.detach().cpu().numpy())
+                else:
+                    probabilities.append(
+                        probabilities_tensor[:, 1].detach().cpu().numpy())
                 labels.append(target.detach().cpu().numpy())
-                probabilities.append(fault_probability.detach().cpu().numpy())
 
         if total_samples == 0:
             raise RuntimeError("%s 的 %s 没有样本" % (self.client_id, split))
-        metrics = binary_metrics(np.concatenate(labels), np.concatenate(probabilities))
+        metrics = self._metrics(np.concatenate(labels), np.concatenate(probabilities))
         metrics["loss"] = total_loss / float(total_samples)
         return {"client_id": self.client_id, "split": split, "metrics": metrics}

@@ -18,6 +18,9 @@ mkdir -p "$TMPDIR"
 # 也可以在外部用 SETTING=Setting1 bash ... 覆盖（驱动脚本就是这么分卡的）。
 CONFIG=${CONFIG:-configs/fedcosp/rotatebearing_setting2.json}
 SETTING=${SETTING:-Setting2}
+# 任务口径：shared = 共享 normal/fault 二分类（联邦聚合目前只支持这一种）。
+# 多分类要走“共享语义头 + 客户端私有 4/5 类头”，共享–私有模块尚未实现（方案 §7）。
+TARGET=shared
 
 # ---------------------------------------------------------------- 联邦协议
 # ROUNDS 是**上限预算**：连续 PATIENCE 轮 VAL 客户端宏平均 macro-F1 没有提升就提前停。
@@ -46,6 +49,7 @@ cd "$(dirname "$0")/../.." || exit 1
 $PYTHON -u run_federated.py \
     --config $CONFIG \
     --setting $SETTING \
+    --target $TARGET \
     --algorithm $ALGORITHM \
     --rounds $ROUNDS \
     --local-epochs $LOCAL_EPOCHS \
