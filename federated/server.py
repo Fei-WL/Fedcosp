@@ -49,20 +49,28 @@ class FederatedServer(object):
         evaluation = cfg.get("evaluation", {})
         self.selection_metric = str(evaluation.get("selection_metric", "client_macro_f1"))
         self.selection_greater_is_better = bool(evaluation.get("greater_is_better", True))
-        # 早停：rounds 是上限预算，连续 patience 轮选择指标没有提升就停（0 = 不早停）
+        # 判停指标默认与选择指标一致。可以对不平衡任务单独指定阈值无关的指标（如
+        # client_macro_roc_auc）：阈值化指标（macro-F1 / balanced-acc）在"排序已在改善、
+        # 偏置还没跨过判定阈值"的阶段会连续多轮一个数都不变，早停会把它误判成收敛。
+        self.stop_metric = str(evaluation.get("stop_metric") or self.selection_metric)
+        # 早停：rounds 是上限预算，连续 patience 轮判停指标没有提升就停（0 = 不早停）
         self.patience = int(evaluation.get("patience", 0) or 0)
         self.min_rounds = max(1, int(evaluation.get("min_rounds", 1) or 1))
         self.per_client_metric = per_client_key(self.selection_metric)
+        self.per_client_stop_metric = per_client_key(self.stop_metric)
         self.output_dir = cfg.get("output_dir")
         self.seed = cfg.get("seed")
 
         self.global_state = initial_state
         self.history = []
         self.best = None
-        self.client_best = {}           # local_only：每个客户端自己的最佳轮次
-        self.client_stale_rounds = {}   # local_only：每个客户端连续多少轮没有提升
+        self.client_best = {}           # local_only：每个客户端在 selection_metric 上的最佳轮次
+        self.client_stop_best = {}      # local_only：每个客户端在 stop_metric 上的最好值
+        self.client_stale_rounds = {}   # local_only：每个客户端连续多少轮判停指标没提升
         self.rounds_run = 0
-        self.rounds_without_improvement = 0
+        self.rounds_without_improvement = 0        # selection_metric，用于选 checkpoint
+        self.rounds_without_stop_improvement = 0   # stop_metric，用于判停
+        self.stop_best_value = None
         self.stopped_early = False
         self.log_lines = []
 
@@ -122,10 +130,7 @@ class FederatedServer(object):
         return {"global_state": self.global_state}
 
     def _update_client_best(self, per_client, round_idx):
-        """``local_only`` 专用：按同一指标逐个客户端记录最佳轮次与当时的状态。
-
-        同时维护"连续多少轮没有提升"，供 :meth:`should_stop` 判断是否所有客户端都已停滞。
-        """
+        """``local_only`` 专用：按 ``selection_metric`` 记录每个客户端的最佳轮次与当时状态。"""
         for client_id, metrics in per_client.items():
             value = metrics.get(self.per_client_metric)
             if value is None or (isinstance(value, float) and value != value):
@@ -137,6 +142,16 @@ class FederatedServer(object):
                     "round": int(round_idx),
                     "state": get_trainable_state(self.clients[client_id].model),
                 }
+
+    def _update_client_staleness(self, per_client):
+        """``local_only`` 专用：按 ``stop_metric`` 统计每个客户端连续多少轮没有提升。"""
+        for client_id, metrics in per_client.items():
+            value = metrics.get(self.per_client_stop_metric)
+            if value is None or (isinstance(value, float) and value != value):
+                continue
+            previous = self.client_stop_best.get(client_id)
+            if previous is None or self._is_better(value, previous):
+                self.client_stop_best[client_id] = float(value)
                 self.client_stale_rounds[client_id] = 0
             else:
                 self.client_stale_rounds[client_id] = \
@@ -145,10 +160,9 @@ class FederatedServer(object):
     def should_stop(self):
         """是否满足早停条件（``patience <= 0`` 表示不早停，跑满 ``rounds``）。
 
-        判据随"模型归谁"而变，但用的是同一个底层指标（各客户端 VAL 的
-        ``selection_metric`` 对应量）：
+        判据随"模型归谁"而变，但都用 ``stop_metric``：
 
-        * ``fedavg`` / ``fedprox``：只有一个共享模型，用聚合指标（默认客户端宏平均）判停；
+        * ``fedavg`` / ``fedprox``：只有一个共享模型，用聚合指标判停；
         * ``local_only``：每个客户端一个模型、各自保留最佳轮次，因此要求**所有**客户端都
           连续 ``patience`` 轮没有提升才停。用聚合平均判停会误伤——某些客户端还在涨、
           另一些在跌，平均可能已经走平，提前停会把后者的后期收益丢掉。
@@ -159,7 +173,7 @@ class FederatedServer(object):
             if not self.client_stale_rounds:
                 return False
             return min(self.client_stale_rounds.values()) >= self.patience
-        return self.rounds_without_improvement >= self.patience
+        return self.rounds_without_stop_improvement >= self.patience
 
     def _restore(self, snapshot):
         if "client_states" in snapshot:
@@ -197,6 +211,11 @@ class FederatedServer(object):
         if metric is None:
             raise KeyError("VAL 汇总里没有选择指标 %r，可用键：%s"
                            % (self.selection_metric, sorted(summary)))
+        stop_value = summary.get(self.stop_metric)
+        if stop_value is None:
+            raise KeyError("VAL 汇总里没有判停指标 %r，可用键：%s"
+                           % (self.stop_metric, sorted(summary)))
+
         improved = self._is_better(metric, self.best["metric"] if self.best else None)
         if improved:
             self.best = {"round": int(round_idx), "metric": float(metric),
@@ -204,9 +223,17 @@ class FederatedServer(object):
             self.rounds_without_improvement = 0
         else:
             self.rounds_without_improvement += 1
+
+        if self._is_better(stop_value, self.stop_best_value):
+            self.stop_best_value = float(stop_value)
+            self.rounds_without_stop_improvement = 0
+        else:
+            self.rounds_without_stop_improvement += 1
+
         self.rounds_run += 1
         if self.algorithm == "local_only":
             self._update_client_best(per_client, round_idx)
+            self._update_client_staleness(per_client)
 
         record = {
             "round": int(round_idx),
@@ -220,13 +247,19 @@ class FederatedServer(object):
             "selection_metric": self.selection_metric,
             "selection_value": float(metric),
             "is_best": bool(improved),
+            "stop_metric": self.stop_metric,
+            "stop_value": float(stop_value),
             "rounds_without_improvement": int(self.rounds_without_improvement),
+            "rounds_without_stop_improvement": int(self.rounds_without_stop_improvement),
         }
         self.history.append(record)
 
-        self.log("[round %d] 参与者 %d/%d  训练样本 %d  train_loss %.4f  %s %.4f%s"
+        self.log("[round %d] 参与者 %d/%d  训练样本 %d  train_loss %.4f  %s %.4f%s%s"
                  % (round_idx, len(selected), len(self.clients), trained_samples, train_loss,
-                    self.selection_metric, metric, "  <- best" if improved else ""))
+                    self.selection_metric, metric, "  <- best" if improved else "",
+                    "   [判停指标 %s %.4f，连续 %d 轮未提升]"
+                    % (self.stop_metric, stop_value, self.rounds_without_stop_improvement)
+                    if self.stop_metric != self.selection_metric else ""))
         self.log("           各客户端 VAL macro-F1: %s"
                  % ", ".join("%s=%.4f" % (client_id, per_client[client_id]["macro_f1"])
                              for client_id in sorted(per_client)))
@@ -238,7 +271,8 @@ class FederatedServer(object):
         self.log("算法 %s，轮次上限 %d，参与率 %.2f，客户端 %d 个，选择指标 %s%s"
                  % (self.algorithm, self.rounds, self.participation, len(self.clients),
                     self.selection_metric,
-                    "，早停 patience=%d（min_rounds=%d）" % (self.patience, self.min_rounds)
+                    "，早停 patience=%d（min_rounds=%d，判停指标 %s）"
+                    % (self.patience, self.min_rounds, self.stop_metric)
                     if self.patience > 0 else "，不早停"))
         for round_idx in range(self.rounds):
             self.run_round(round_idx)
@@ -248,17 +282,19 @@ class FederatedServer(object):
                     self.log("[early-stop] 第 %d 轮后停止：全部 %d 个客户端的 %s 都连续 %d 轮"
                              "没有提升（各自最佳轮次见下，已跑 %d/%d 轮）"
                              % (round_idx, len(self.client_stale_rounds),
-                                self.per_client_metric, self.patience,
+                                self.per_client_stop_metric, self.patience,
                                 self.rounds_run, self.rounds))
-                    self.log("           各客户端最佳轮次：%s"
-                             % ", ".join("%s@r%d" % (client_id, entry["round"])
-                                         for client_id, entry in sorted(self.client_best.items())))
+                    self.log("           各客户端最佳轮次（按 %s）：%s"
+                             % (self.per_client_metric,
+                                ", ".join("%s@r%d" % (client_id, entry["round"])
+                                          for client_id, entry in sorted(self.client_best.items()))))
                 else:
                     self.log("[early-stop] 第 %d 轮后停止：%s 连续 %d 轮没有提升"
-                             "（最佳 %.4f @ 第 %d 轮，已跑 %d/%d 轮）"
-                             % (round_idx, self.selection_metric,
-                                self.rounds_without_improvement, self.best["metric"],
-                                self.best["round"], self.rounds_run, self.rounds))
+                             "（判停最好值 %.4f，已跑 %d/%d 轮；选择指标 %s 当前最佳 %.4f @ 第 %d 轮）"
+                             % (round_idx, self.stop_metric,
+                                self.rounds_without_stop_improvement, self.stop_best_value,
+                                self.rounds_run, self.rounds,
+                                self.selection_metric, self.best["metric"], self.best["round"]))
                 break
 
         if self.best is None:
@@ -289,6 +325,7 @@ class FederatedServer(object):
             "participation": self.participation,
             "num_clients": len(self.clients),
             "selection_metric": self.selection_metric,
+            "stop_metric": self.stop_metric,
             "best": {"round": self.best["round"], "val_%s" % self.selection_metric:
                      self.best["metric"]},
             "client_best_rounds": dict((client_id, entry["round"])

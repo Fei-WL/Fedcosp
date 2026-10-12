@@ -49,10 +49,12 @@
     "selection_metric": "client_macro_f1",
     "greater_is_better": true,
     "patience": 10,
-    "min_rounds": 5
+    "min_rounds": 5,
+    "stop_metric": null
   },
   "output_dir": "outputs/rotatebearing_setting2",
   "seed": 3407,
   "_pending": "federated.rounds 是**轮次上限预算**（早停后通常跑不满），federated.local_epochs 是每轮本地 epoch；两者必须由正式实验计划确认。model.name = MOMENT 需要先落地 models/moment_wrapper.py 与本地权重（已具备）。",
-  "_early_stop": "每轮在全部客户端的 VAL 上算 selection_metric（默认客户端宏平均 macro-F1），连续 patience 轮没有提升就停；local_only 另外按同一指标逐个客户端保留各自最佳轮次。"
+  "_early_stop": "每轮在全部客户端的 VAL 上算判停指标，连续 patience 轮没有提升就停；local_only 另外按 selection_metric 逐个客户端保留各自最佳轮次。",
+  "_stop_metric": "stop_metric=null 表示判停指标与 selection_metric 相同。阈值化指标（macro-F1 / balanced-acc）在“排序已在改善、偏置还没跨过判定阈值”的阶段会连续多轮完全不动（实测 FedAvg Setting2 第 0-10 轮 macro-F1 恒为 0.4410，而 AUC 从 0.43 升到 0.83），此时早停会误判成收敛。遇到这种情况可把判停指标单独设为 client_macro_roc_auc（阈值无关），checkpoint 仍按 selection_metric 选。"
 }

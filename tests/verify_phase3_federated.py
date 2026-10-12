@@ -278,13 +278,15 @@ def check_participation():
 class _StubClient(object):
     """只实现 FederatedServer 需要的方法。
 
-    ``schedule`` 给出 ``{轮次: VAL macro-F1}``，用来驱动早停与每客户端最佳轮次的判断；
-    每轮训练给参数加 0.01，便于事后用 state_distance 反推“保留的是第几轮的状态”。
+    ``schedule`` 给出 ``{轮次: VAL macro-F1}``，``auc_schedule`` 给出 ``{轮次: VAL ROC-AUC}``，
+    用来分别驱动"选择指标"和"判停指标"；每轮训练给参数加 0.01，便于事后用 state_distance
+    反推"保留的是第几轮的状态"。
     """
 
-    def __init__(self, model, schedule=None):
+    def __init__(self, model, schedule=None, auc_schedule=None):
         self.model = model
         self.schedule = dict(schedule or {})
+        self.auc_schedule = dict(auc_schedule or {})
         self.received_none = []
         self.round = 0
 
@@ -300,22 +302,32 @@ class _StubClient(object):
 
     def evaluate(self, split):
         value = float(self.schedule.get(self.round, 0.5))
+        auc = float(self.auc_schedule.get(self.round, value))
         return {"client_id": "stub", "split": split, "metrics": {
             "samples": 10, "normal_support": 5, "fault_support": 5, "accuracy": 0.5,
             "macro_f1": value, "balanced_accuracy": 0.5, "fault_f1": 0.5,
-            "fault_precision": 0.5, "fault_recall": 0.5, "roc_auc": 0.5, "loss": 0.5}}
+            "fault_precision": 0.5, "fault_recall": 0.5, "roc_auc": auc, "loss": 0.5}}
 
 
-def _stub_server(algorithm, schedules=None, rounds=2, patience=0, min_rounds=1, model=None):
-    """构造一个只含桩客户端的 server；``schedules`` 是 ``{client_id: {轮次: macro_f1}}``。"""
+def _stub_server(algorithm, schedules=None, rounds=2, patience=0, min_rounds=1, model=None,
+                 stop_metric=None, auc_schedules=None):
+    """构造一个只含桩客户端的 server。
+
+    ``schedules`` 是 ``{client_id: {轮次: macro_f1}}``，``auc_schedules`` 是
+    ``{client_id: {轮次: roc_auc}}``；``stop_metric`` 为空时判停指标与选择指标相同。
+    """
     model = model or tiny_model()
     schedules = schedules or {"Client1": {}}
+    auc_schedules = auc_schedules or {}
     stubs = {}
     for offset, client_id in enumerate(sorted(schedules)):
         stubs[client_id] = _StubClient(model if offset == 0 else tiny_model(),
-                                       schedules[client_id])
+                                       schedules[client_id], auc_schedules.get(client_id))
+    evaluation = {"patience": patience, "min_rounds": min_rounds}
+    if stop_metric:
+        evaluation["stop_metric"] = stop_metric
     cfg = {"federated": {"algorithm": algorithm, "rounds": rounds, "participation": 1.0},
-           "evaluation": {"patience": patience, "min_rounds": min_rounds}, "seed": 1}
+           "evaluation": evaluation, "seed": 1}
     return FederatedServer(get_trainable_state(model), stubs, cfg), stubs
 
 
@@ -408,6 +420,48 @@ def check_early_stopping():
            "Client1(第0轮)偏移 %.4f，Client2(第1轮)偏移 %.4f，比值 %.6f" % (first, second, ratio))
 
 
+# ------------------------------- 8b. 判停指标与选择指标分离（真实踩到的坑）
+def check_stop_metric():
+    print("\n8b. 判停指标与选择指标分离")
+    # 复现 FedAvg 实际遇到的情况：预测全是 fault，于是阈值化指标（macro-F1）连续多轮
+    # 一个数都不动，但排序一直在改善（AUC 持续上升）。用 macro-F1 判停会误停，
+    # 换成阈值无关的 AUC 判停则会继续训练。
+    frozen = dict((round_idx, 0.4410) for round_idx in range(12))
+    rising = dict((round_idx, 0.43 + 0.03 * round_idx) for round_idx in range(12))
+    auc_schedules = {"Client1": rising}
+
+    server, _stubs = _stub_server("fedavg", {"Client1": frozen}, rounds=12, patience=3,
+                                  min_rounds=1, auc_schedules=auc_schedules)
+    summary = server.fit()
+    record("阈值化指标冻结时 macro-F1 判停会误停",
+           summary["stopped_early"] and summary["rounds_run"] == 4,
+           "跑了 %d/12 轮（stopped_early=%s）" % (summary["rounds_run"], summary["stopped_early"]))
+
+    server, _stubs = _stub_server("fedavg", {"Client1": frozen}, rounds=12, patience=3,
+                                  min_rounds=1, stop_metric="client_macro_roc_auc",
+                                  auc_schedules=auc_schedules)
+    summary = server.fit()
+    record("改用 AUC 判停后不再误停",
+           (not summary["stopped_early"]) and summary["rounds_run"] == 12,
+           "跑了 %d/12 轮（stopped_early=%s）" % (summary["rounds_run"], summary["stopped_early"]))
+    record("判停指标不会改变 checkpoint 的选择口径",
+           summary["selection_metric"] == "client_macro_f1"
+           and summary["stop_metric"] == "client_macro_roc_auc"
+           and summary["best"]["round"] == 0,
+           "selection=%s stop=%s best.round=%d" % (
+               summary["selection_metric"], summary["stop_metric"], summary["best"]["round"]))
+
+    # local_only 的"全体停滞"判据同样要跟着 stop_metric 走
+    stale_f1 = dict((round_idx, 0.60) for round_idx in range(8))
+    server, _stubs = _stub_server("local_only", {"Client1": stale_f1}, rounds=8, patience=2,
+                                  min_rounds=1, stop_metric="client_macro_roc_auc",
+                                  auc_schedules={"Client1": rising})
+    summary = server.fit()
+    record("local_only 的停滞判据也用 stop_metric",
+           (not summary["stopped_early"]) and summary["rounds_run"] == 8,
+           "跑了 %d/8 轮（stopped_early=%s）" % (summary["rounds_run"], summary["stopped_early"]))
+
+
 # ------------------------------------------------------------- 9. 端到端
 def check_end_to_end(cfg, root, base_dir, setting, device, workdir):
     print("\n9. 端到端（单客户端子集 + 限批次，仅代码门槛）")
@@ -483,6 +537,7 @@ def main():
     check_participation()
     check_state_flow()
     check_early_stopping()
+    check_stop_metric()
 
     if not args.skip_end_to_end:
         # 显式建在 outputs/ 下：某些机器（例如 /tmp 写满的 A6000）Python 的临时目录会退回

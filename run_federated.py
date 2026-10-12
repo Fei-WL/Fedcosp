@@ -77,6 +77,9 @@ def parse_args():
     # 早停（rounds 是上限预算，连续 patience 轮选择指标没提升就停；0 = 不早停）
     parser.add_argument("--patience", type=int, default=None, help="覆盖 evaluation.patience")
     parser.add_argument("--min-rounds", type=int, default=None, help="覆盖 evaluation.min_rounds")
+    parser.add_argument("--stop-metric", default=None,
+                        help="覆盖 evaluation.stop_metric（判停指标，默认等于 selection_metric；"
+                             "不平衡任务可用 client_macro_roc_auc 这类阈值无关指标）")
     # 模型
     parser.add_argument("--model", default=None, help="覆盖 model.name，例如 MOMENT / Transformer")
     parser.add_argument("--model-path", default=None, help="覆盖 model.path（MOMENT 权重目录）")
@@ -142,6 +145,8 @@ def build_overrides(args):
         evaluation["patience"] = args.patience
     if args.min_rounds is not None:
         evaluation["min_rounds"] = args.min_rounds
+    if args.stop_metric is not None:
+        evaluation["stop_metric"] = args.stop_metric
     if evaluation:
         overrides["evaluation"] = evaluation
     if model:
@@ -187,6 +192,8 @@ def print_test_report(summary):
              "（早停触发）" if summary["stopped_early"] else "",
              summary["best"]["round"], summary["selection_metric"],
              summary["best"]["val_%s" % summary["selection_metric"]]))
+    if summary.get("stop_metric") and summary["stop_metric"] != summary["selection_metric"]:
+        print("判停指标     : %s（与选择指标不同）" % summary["stop_metric"])
     if summary.get("client_best_rounds"):
         print("各客户端最佳轮次 : %s"
               % ", ".join("%s@%d" % (client_id, round_idx)
