@@ -1,0 +1,37 @@
+[2026-10-12 09:47:50] 仓库根目录：/home/fwl/Project/fedcosp
+[2026-10-12 09:47:50] Python：/usr/bin/python3；各实验脚本自行选择项目环境（qwen35）
+----------------------------------------------------------------
+index, name, memory.used [MiB], memory.free [MiB]
+0, NVIDIA RTX A6000, 44924 MiB, 3618 MiB
+1, NVIDIA RTX A6000, 44924 MiB, 3618 MiB
+2, NVIDIA RTX A6000, 1 MiB, 48541 MiB
+3, NVIDIA RTX A6000, 1 MiB, 48541 MiB
+----------------------------------------------------------------
+[2026-10-12 09:47:50] 停止占卡实例 --id 3：/home/fwl/bytegpt_train/gpuctl.sh --id 3 stop
+not running
+    instance 1: not running (last: stopped, stale)
+    instance 1: not running (last: stopped, stale)
+    instance 2: not running (last: stopped, stale)
+    instance 3: not running (last: stopped, stale)
+    --- nvidia-smi ---
+    0, 0 %, 44924 MiB, 49140 MiB
+    1, 0 %, 44924 MiB, 49140 MiB
+    2, 0 %, 1 MiB, 49140 MiB
+    3, 0 %, 1 MiB, 49140 MiB
+[2026-10-12 09:47:55] 启动两条队列（并行，队内串行）
+[2026-10-12 09:47:55] GPU 2（Setting2）队列：01_local_only
+[2026-10-12 09:47:55] GPU 3（Setting1）队列：01_local_only
+[2026-10-12 09:47:56] GPU 3 空闲显存 48541 MiB，满足 8000 MiB
+[2026-10-12 09:47:56] 开始 01_local_only（Setting1，GPU 3）→ 日志 outputs/logs/01_local_only_Setting1_gpu3.log
+[2026-10-12 09:47:56] GPU 2 空闲显存 48541 MiB，满足 8000 MiB
+[2026-10-12 09:47:56] 开始 01_local_only（Setting2，GPU 2）→ 日志 outputs/logs/01_local_only_Setting2_gpu2.log
+[2026-10-12 12:30:47] 完成 01_local_only（Setting2，GPU 2），耗时 9771s
+[2026-10-12 14:06:21] 完成 01_local_only（Setting1，GPU 3），耗时 15505s
+
+================ 汇总 ================
+实验               数据集  GPU    状态     耗时(s)  产物目录
+01_local_only        Setting1   gpu3   OK             15505  /home/fwl/Project/fedcosp/outputs/Setting1_local_only_multiclass_moment_seed3407
+01_local_only        Setting2   gpu2   OK              9771  /home/fwl/Project/fedcosp/outputs/Setting2_local_only_multiclass_moment_seed3407
+=====================================
+[2026-10-12 14:06:21] 队列退出状态：GPU 2(Setting2)=0，GPU 3(Setting1)=0
+[2026-10-12 14:06:21] 汇总文件：outputs/logs/run_baselines_summary.txt

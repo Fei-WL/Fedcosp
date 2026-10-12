@@ -1,0 +1,2 @@
+01_local_only|Setting2|gpu2|OK|9771|/home/fwl/Project/fedcosp/outputs/Setting2_local_only_multiclass_moment_seed3407
+01_local_only|Setting1|gpu3|OK|15505|/home/fwl/Project/fedcosp/outputs/Setting1_local_only_multiclass_moment_seed3407
