@@ -46,6 +46,22 @@ INIT_STRATEGIES = ("orthogonal_seeded", "lazy")
 NORMAL_CLASS_NAMES = frozenset(["normal", "healthy", "health"])
 
 
+def _finite_scalar(value, name, minimum=None, maximum=None):
+    """校验一个标量超参数：必须是有限实数，并落在给定闭区间内。
+
+    NaN/Inf 不能静默通过：`NaN` 会让以它为预算的损失变成 NaN，`Inf` 会让损失恒为 0；
+    阈值比较遇到 NaN 恒为 False，于是"坍塌断言"会悄悄通过。
+    """
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("%s 必须是有限实数，收到 %r" % (name, value))
+    if minimum is not None and number < float(minimum):
+        raise ValueError("%s 不能小于 %s，收到 %r" % (name, minimum, value))
+    if maximum is not None and number > float(maximum):
+        raise ValueError("%s 不能大于 %s，收到 %r" % (name, maximum, value))
+    return number
+
+
 def _unit_norm(vector, what):
     """归一化到单位范数；范数为 0 时报错而不是写出零向量。"""
     tensor = torch.as_tensor(vector, dtype=torch.float32).reshape(-1)
@@ -222,13 +238,13 @@ class PrototypeBank(nn.Module):
         self.embedding_dim = int(embedding_dim)
         self.num_fault_prototypes = int(num_fault_prototypes)
         # temperature 是 spec 里明确标记 TBD 的量，必须是调用方传入的具体值
-        self.temperature = float(temperature)
+        self.temperature = _finite_scalar(temperature, "temperature")
         if self.embedding_dim <= 0:
             raise ValueError("embedding_dim 必须为正，收到 %s" % embedding_dim)
         if self.num_fault_prototypes <= 0:
             raise ValueError("num_fault_prototypes 必须为正，收到 %s" % num_fault_prototypes)
-        if not self.temperature > 0:
-            raise ValueError("temperature 必须为正，收到 %s" % temperature)
+        if self.temperature <= 0:
+            raise ValueError("temperature 必须为正的有限数，收到 %s" % temperature)
 
         if init_strategy not in INIT_STRATEGIES:
             raise ValueError("init_strategy 必须是 %s 之一，收到 %r"
@@ -249,6 +265,9 @@ class PrototypeBank(nn.Module):
         # 累计权重只用于诊断（占用率/有效 slot 数），不参与前向
         self.register_buffer("normal_weight", torch.zeros(1))
         self.register_buffer("fault_weights", torch.zeros(self.num_fault_prototypes))
+        # 本轮支持量：每次 update_from_stats 先清零再写入，与上面的累计量区分开
+        self.register_buffer("normal_last_round_weight", torch.zeros(1))
+        self.register_buffer("last_round_weights", torch.zeros(self.num_fault_prototypes))
         self._initialize_fault_prototypes()
 
     # -------------------------------------------------------------- 冷启动初始化
@@ -320,15 +339,18 @@ class PrototypeBank(nn.Module):
         return int(self.fault_filled.sum().item())
 
     def supported_slots(self, min_weight):
-        """**有数据支持**的 slot 数：累计权重不低于 ``min_weight`` 的 slot 个数。
+        """**跨轮累计**支持量不低于 ``min_weight`` 的 slot 数。
 
         阈值必须在实验前固定，所以这里没有默认值；它和 :meth:`initialized_slots` 是两件事，
         正交初始化会让前者等于 $M$ 而后者可能仍是 0。
         """
-        weight = float(min_weight)
-        if weight < 0:
-            raise ValueError("min_weight 不能为负，收到 %s" % min_weight)
+        weight = _finite_scalar(min_weight, "min_weight", minimum=0.0)
         return int((self.fault_weights >= weight).sum().item())
+
+    def recently_supported_slots(self, min_weight):
+        """**本轮**支持量不低于 ``min_weight`` 的 slot 数（与累计口径区分开）。"""
+        weight = _finite_scalar(min_weight, "min_weight", minimum=0.0)
+        return int((self.last_round_weights >= weight).sum().item())
 
     def max_pairwise_cosine(self):
         """已初始化故障原型之间的最大两两余弦；不足两个时返回 ``None``。"""
@@ -344,16 +366,18 @@ class PrototypeBank(nn.Module):
     def assert_diverse(self, max_pairwise_cosine):
         """坍塌断言：两两余弦超过给定阈值就报错。
 
-        阈值是必须在实验前固定的量，因此这里**没有默认值**；服务器侧只记录
-        :meth:`max_pairwise_cosine` 与 :meth:`diagnostics` 的原始值。
+        阈值必须在实验前固定，因此**没有默认值**，并且必须是 $[-1,1]$ 内的有限数——
+        传 NaN 时 `value > NaN` 恒为 False，断言会悄悄通过。
         """
+        threshold = _finite_scalar(max_pairwise_cosine, "max_pairwise_cosine",
+                                   minimum=-1.0, maximum=1.0)
         value = self.max_pairwise_cosine()
         if value is None:
             raise RuntimeError("已初始化的故障原型不足两个，无法判断多样性")
-        if value > float(max_pairwise_cosine):
+        if value > threshold:
             raise AssertionError(
                 "故障原型坍塌：最大两两余弦 %.4f 超过阈值 %.4f（已初始化 slot=%d）"
-                % (value, float(max_pairwise_cosine), self.initialized_slots()))
+                % (value, threshold, self.initialized_slots()))
         return True
 
     def diagnostics(self, min_slot_weight=None):
@@ -373,6 +397,9 @@ class PrototypeBank(nn.Module):
             "initialized_slots": self.initialized_slots(),
             "uninitialized_slots": int((~filled).sum().item()),
             "fault_slot_weights": self.fault_weights.tolist(),
+            "fault_slot_last_round_weights": self.last_round_weights.tolist(),
+            "normal_weight": float(self.normal_weight.item()),
+            "normal_last_round_weight": float(self.normal_last_round_weight.item()),
             "normal_norm": float(self.normal_prototype.norm().item()),
             "fault_norms": [float(value) for value in self.fault_prototypes.norm(dim=1).tolist()],
             "fault_pairwise_cosine": pairwise,
@@ -382,7 +409,9 @@ class PrototypeBank(nn.Module):
         }
         if min_slot_weight is not None:
             report["supported_slots"] = self.supported_slots(min_slot_weight)
-            report["min_slot_weight"] = float(min_slot_weight)
+            report["recently_supported_slots"] = self.recently_supported_slots(min_slot_weight)
+            report["min_slot_weight"] = _finite_scalar(min_slot_weight, "min_slot_weight",
+                                                       minimum=0.0)
         return report
 
     # ------------------------------------------------------- 本地软分配（客户端）
@@ -470,6 +499,12 @@ class PrototypeBank(nn.Module):
 
             updated = {"normal": False, "fault_slots": [], "empty_fault_slots": [],
                        "degenerate_fault_slots": [], "pre_normalization_norms": {}}
+            # 权重语义（两种都记录，避免"介于累计与本轮之间"的歧义）：
+            #   *_weight        —— 跨轮**累计**支持量，用 add_ 累加；
+            #   *_last_round_weight —— **本轮**支持量，每次更新先清零再写入。
+            self.normal_last_round_weight.zero_()
+            self.last_round_weights.zero_()
+
             if normal_count > 0:
                 mean = normal_sum / normal_count
                 norm = float(mean.norm().item())
@@ -477,7 +512,8 @@ class PrototypeBank(nn.Module):
                     updated["degenerate_fault_slots"].append("normal")
                 else:
                     self.normal_prototype.copy_(mean / norm)   # 单位范数尺度约定
-                    self.normal_weight.fill_(normal_count)
+                    self.normal_weight.add_(normal_count)
+                    self.normal_last_round_weight.fill_(normal_count)
                     self.normal_filled.fill_(True)
                     updated["normal"] = True
                     updated["pre_normalization_norms"]["normal"] = norm
@@ -492,7 +528,8 @@ class PrototypeBank(nn.Module):
                     updated["degenerate_fault_slots"].append(slot)
                     continue
                 self.fault_prototypes[slot].copy_(mean / norm)
-                self.fault_weights[slot].copy_(slot_count[slot])
+                self.fault_weights[slot].add_(slot_count[slot])
+                self.last_round_weights[slot].copy_(slot_count[slot])
                 self.fault_filled[slot] = True
                 updated["fault_slots"].append(slot)
                 updated["pre_normalization_norms"][str(slot)] = norm
@@ -593,10 +630,9 @@ def residual_budget_loss(private_embeddings, residual_budget):
     """$\\mathcal L_{res}=\\mathbb E_x[\\max(0,\\|z_i^p(x)\\|-\\rho)]^2$（样本级预算）。
 
     用样本级范数而不是类均值，避免正负残差在类均值里相互抵消而看起来"很小"。
+    ``residual_budget`` 必须是有限非负数：NaN 会让整项损失变成 NaN，Inf 会让它恒为 0。
     """
-    budget = float(residual_budget)
-    if budget < 0:
-        raise ValueError("residual_budget 不能为负，收到 %s" % residual_budget)
+    budget = _finite_scalar(residual_budget, "residual_budget", minimum=0.0)
     embeddings = torch.as_tensor(private_embeddings, dtype=torch.float32)
     if embeddings.dim() == 1:
         embeddings = embeddings.unsqueeze(0)

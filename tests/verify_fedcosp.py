@@ -18,6 +18,7 @@
 """
 
 import argparse
+import math
 import os
 import sys
 
@@ -313,9 +314,12 @@ def check_prototype_bank():
            "slot0=%s" % [round(value, 4) for value in bank.fault_prototypes[0].tolist()[:3]])
     record("slot1 保留上一轮的值（本轮权重为 0）",
            bool(torch.allclose(bank.fault_prototypes[1], center_b, atol=1e-6)), "")
-    record("slot 权重累积正确",
-           [round(value, 3) for value in bank.fault_weights.tolist()] == [8.0, 4.0, 0.0],
+    record("跨轮累计权重累加（6+6+2=14，4+4+0=8）",
+           [round(value, 3) for value in bank.fault_weights.tolist()] == [14.0, 8.0, 0.0],
            str(bank.fault_weights.tolist()))
+    record("本轮权重只反映本次更新（8/4/0）",
+           [round(value, 3) for value in bank.last_round_weights.tolist()] == [8.0, 4.0, 0.0],
+           str(bank.last_round_weights.tolist()))
     record("全部已填充原型都是单位范数",
            all(abs(value - 1.0) < 1e-6 for value in bank.diagnostics()["fault_norms"][:2]),
            str([round(v, 6) for v in bank.diagnostics()["fault_norms"]]))
@@ -501,6 +505,122 @@ class FakeLoader(object):
 
     def __iter__(self):
         return iter(self.batches)
+
+
+def explicit_stats(dim, normal_count=4.0, slot_counts=(0.0, 0.0, 0.0)):
+    """直接构造 slot 权重（不走软分配），用来单独检验跨轮累计语义。"""
+    basis = torch.eye(dim)
+    counts = torch.tensor([float(value) for value in slot_counts])
+    slot_sum = torch.stack([basis[index] * float(count) if float(count) > 0
+                            else torch.zeros(dim)
+                            for index, count in enumerate(slot_counts)])
+    return {
+        "normal_sum": basis[0] * float(normal_count),
+        "normal_count": torch.tensor(float(normal_count)),
+        "fault_slot_sum": slot_sum,
+        "fault_slot_count": counts,
+    }
+
+
+def check_weight_semantics():
+    print("\n4b. C2 slot 支持权重的跨轮语义（复查：累计 / 本轮必须明确区分）")
+    dim, slots = 5, 3
+    bank = PrototypeBank(dim, slots, temperature=0.2, init_strategy="orthogonal_seeded")
+
+    # 第 1 轮：两个 slot 各拿到 2
+    bank.update_from_stats([explicit_stats(dim, 4.0, (2.0, 2.0, 0.0))])
+    record("第 1 轮：累计与本轮权重都是 [2,2,0]",
+           [round(v, 2) for v in bank.fault_weights.tolist()] == [2.0, 2.0, 0.0]
+           and [round(v, 2) for v in bank.last_round_weights.tolist()] == [2.0, 2.0, 0.0],
+           "cumulative=%s last_round=%s" % (bank.fault_weights.tolist(),
+                                            bank.last_round_weights.tolist()))
+    record("第 1 轮：supported 与 recently_supported 都是 2",
+           bank.supported_slots(1.0) == 2 and bank.recently_supported_slots(1.0) == 2,
+           "supported=%d recently=%d" % (bank.supported_slots(1.0),
+                                         bank.recently_supported_slots(1.0)))
+
+    # 第 2 轮：完全没有故障统计 —— 这正是复查指出的"两种口径混在一起"的场景
+    bank.update_from_stats([explicit_stats(dim, 3.0, (0.0, 0.0, 0.0))])
+    record("第 2 轮无故障数据：累计权重保持 [2,2,0]（不丢失历史支持）",
+           [round(v, 2) for v in bank.fault_weights.tolist()] == [2.0, 2.0, 0.0],
+           str(bank.fault_weights.tolist()))
+    record("第 2 轮无故障数据：本轮权重清零",
+           [round(v, 2) for v in bank.last_round_weights.tolist()] == [0.0, 0.0, 0.0],
+           str(bank.last_round_weights.tolist()))
+    record("累计 supported=2 而本轮 recently_supported=0（两种口径确实不同）",
+           bank.supported_slots(1.0) == 2 and bank.recently_supported_slots(1.0) == 0,
+           "supported=%d recently=%d" % (bank.supported_slots(1.0),
+                                         bank.recently_supported_slots(1.0)))
+
+    # 第 3 轮：只有 slot0 拿到 1 -> 累计 [3,2,0]，本轮 [1,0,0]
+    bank.update_from_stats([explicit_stats(dim, 5.0, (1.0, 0.0, 0.0))])
+    record("第 3 轮：累计 [3,2,0]、本轮 [1,0,0]",
+           [round(v, 2) for v in bank.fault_weights.tolist()] == [3.0, 2.0, 0.0]
+           and [round(v, 2) for v in bank.last_round_weights.tolist()] == [1.0, 0.0, 0.0],
+           "cumulative=%s last_round=%s" % (bank.fault_weights.tolist(),
+                                            bank.last_round_weights.tolist()))
+    report = bank.diagnostics(min_slot_weight=1.0)
+    record("诊断报告同时给出两种口径的原始数组与计数",
+           report["fault_slot_weights"] == bank.fault_weights.tolist()
+           and report["fault_slot_last_round_weights"] == bank.last_round_weights.tolist()
+           and report["supported_slots"] == 2 and report["recently_supported_slots"] == 1,
+           "supported=%d recently=%d" % (report["supported_slots"],
+                                         report["recently_supported_slots"]))
+    # 正常侧同样两种口径：4 + 3 + 5 = 12 累计，最后一轮 5
+    record("正常侧也是累计与本轮分开记录",
+           abs(report["normal_weight"] - 12.0) < 1e-6
+           and abs(report["normal_last_round_weight"] - 5.0) < 1e-6,
+           "normal cumulative=%.1f last_round=%.1f" % (report["normal_weight"],
+                                                       report["normal_last_round_weight"]))
+
+
+def check_hyperparameter_guards():
+    print("\n4c. 非有限超参数必须被拒绝（复查 P2：NaN/Inf 不能静默通过）")
+    dim, slots = 5, 3
+    bank = PrototypeBank(dim, slots, temperature=0.3)
+    bank.update_from_stats([{
+        "normal_sum": torch.ones(dim) * 4, "normal_count": torch.tensor(4.0),
+        "fault_slot_sum": torch.stack([torch.eye(dim)[0] * 3, torch.eye(dim)[1] * 3,
+                                       torch.zeros(dim)]),
+        "fault_slot_count": torch.tensor([3.0, 3.0, 0.0]),
+    }])
+
+    record("先确认基线本身是有限的",
+           math.isfinite(bank.max_pairwise_cosine()) and bank.supported_slots(1.0) == 2,
+           "max cos=%.4f supported=%d" % (bank.max_pairwise_cosine(),
+                                          bank.supported_slots(1.0)))
+
+    # residual_budget：NaN 会让损失变 NaN，Inf 会让损失恒为 0
+    embeddings = torch.tensor([[3.0, 4.0]])
+    expect_raises("residual_budget=NaN 被拒绝", ValueError,
+                  lambda: residual_budget_loss(embeddings, float("nan")))
+    expect_raises("residual_budget=Inf 被拒绝", ValueError,
+                  lambda: residual_budget_loss(embeddings, float("inf")))
+    expect_raises("residual_budget=-Inf 被拒绝", ValueError,
+                  lambda: residual_budget_loss(embeddings, float("-inf")))
+    expect_raises("residual_budget 为负被拒绝", ValueError,
+                  lambda: residual_budget_loss(embeddings, -1.0))
+
+    # 阈值比较遇 NaN 恒为 False，所以 NaN 阈值会让断言/计数静默通过
+    for name, call in (("supported_slots(NaN)", lambda: bank.supported_slots(float("nan"))),
+                       ("supported_slots(Inf)", lambda: bank.supported_slots(float("inf"))),
+                       ("supported_slots(-1)", lambda: bank.supported_slots(-1.0)),
+                       ("recently_supported_slots(NaN)",
+                        lambda: bank.recently_supported_slots(float("nan"))),
+                       ("assert_diverse(NaN)", lambda: bank.assert_diverse(float("nan"))),
+                       ("assert_diverse(Inf)", lambda: bank.assert_diverse(float("inf"))),
+                       ("assert_diverse(>1)", lambda: bank.assert_diverse(1.5)),
+                       ("assert_diverse(<-1)", lambda: bank.assert_diverse(-1.5)),
+                       ("diagnostics(min_slot_weight=NaN)",
+                        lambda: bank.diagnostics(min_slot_weight=float("nan")))):
+        expect_raises("%s 被拒绝" % name, ValueError, call)
+
+    expect_raises("temperature=NaN 被拒绝", ValueError,
+                  lambda: PrototypeBank(dim, slots, temperature=float("nan")))
+    expect_raises("temperature=Inf 被拒绝", ValueError,
+                  lambda: PrototypeBank(dim, slots, temperature=float("inf")))
+    expect_raises("temperature=0 被拒绝", ValueError,
+                  lambda: PrototypeBank(dim, slots, temperature=0.0))
 
 
 def check_grad_and_eval_boundaries():
@@ -798,6 +918,8 @@ def main():
                                                           args.setting, clients)
     check_cold_start()
     check_prototype_bank()
+    check_weight_semantics()
+    check_hyperparameter_guards()
     check_stat_contract()
     check_grad_and_eval_boundaries()
     check_losses()

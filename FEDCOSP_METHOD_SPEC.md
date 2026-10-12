@@ -119,13 +119,17 @@ $$
 
 $q^s_{i,c}$ 从 $z^s$ 求均值，$r_{i,c}$ 从 $z_i^p$ 求均值；两者只在本地按 $y_i^{fine}$ 分组计算。训练时以 $q^s_{i,c}$ 到软组合的距离构成 $\mathcal L_{match}$，并对过大的**样本级**残差加预算惩罚 $\mathcal L_{res}=\mathbb E_x[\max(0,\|z_i^p(x)\|-\rho)]^2$，防止正负残差在类均值中抵消。残差只进入私有 fine 分支，不能输入共享 coarse head。预算 $\rho$ 仍须经 VAL 与消融确定，不能为压低残差而破坏本地分类。
 
+匹配口径固定为 **`cosine_direction`：两侧都先归一化到单位范数再比较方向**。公共原型本身已是单位范数（§5 第 4 步的归一化），因此这里也把类均值与软组合归一化，记 $\hat v=v/\|v\|_2$：
+
 $$
 \mathcal L_{match}
-=\sum_{c:\pi_i(c)=N}w_{i,c}\|q^s_{i,c}-p_N\|_2^2
+=\sum_{c:\pi_i(c)=N}w_{i,c}\left\|\hat q^s_{i,c}-\hat p_N\right\|_2^2
 +\sum_{c:\pi_i(c)=F}w_{i,c}
-\left\|q^s_{i,c}-\sum_m a_{i,c,m}p_F^m\right\|_2^2,
+\left\|\hat q^s_{i,c}-\widehat{\left(\sum_m a_{i,c,m}p_F^m\right)}\right\|_2^2,
 \qquad w_{i,c}=\frac{n_{i,c}}{\sum_{c'}n_{i,c'}}.
 $$
+
+该式**不约束表征模长**：同一方向、模长 $1/2/10$ 的类均值给出完全相同的损失。这必须显式写明，因为未归一化的欧氏距离 $\|q^s_{i,c}-p_N\|_2^2$ 会顺带把 $\|q^s_{i,c}\|$ 拉向 1，等于偷偷引入一个尺度约束。若后续要让尺度也参与匹配，必须**另立一项**（例如 $\lambda_s(\|q^s_{i,c}\|-\|p\|)^2$）并做消融，不能直接改回未归一化形式。实现与 :data:`models.fedcosp_modules.MATCH_CONVENTION` 一一对应，公开摘要里会记录该口径。
 
 客户端先在本地把 fine 类统计量按**共享 slot**汇总：
 
@@ -186,7 +190,7 @@ $$
 +\lambda_t\mathcal L_{topo}.
 $$
 
-$\mathcal L_{match}$ 只作用于共享表示的 fine 类均值与共享原型的软组合；正常类匹配 $p_N$。$\mathcal L_{res}$ 限制私有残差过度吸收公共信息；实际是否需要该项以及预算 $\rho$ 由本地 fine macro-F1 和原型占用消融决定。服务器统计更新与本地可微损失的作用位置必须在代码中分开。所有权重只由 VAL 选择，不能用 TEST 调参。
+$\mathcal L_{match}$ 只作用于共享表示的 fine 类均值与共享原型的软组合（按上文 `cosine_direction` 口径，两侧归一化后比方向）；正常类匹配 $p_N$。$\mathcal L_{res}$ 限制私有残差过度吸收公共信息；实际是否需要该项以及预算 $\rho$ 由本地 fine macro-F1 和原型占用消融决定。服务器统计更新与本地可微损失的作用位置必须在代码中分开。所有权重只由 VAL 选择，不能用 TEST 调参。
 
 ## 5. 每轮联邦流程
 
