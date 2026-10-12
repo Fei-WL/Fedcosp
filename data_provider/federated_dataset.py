@@ -80,10 +80,14 @@ class FederatedNpyDataset(Dataset):
     ``x`` 为 ``[L, C]`` 的 ``float32``，``local_y`` 与 ``semantic_y`` 为 ``[1]`` 的 ``int64``。
     """
 
-    def __init__(self, client_dir, split, local_map, semantic_map, mmap=True):
+    def __init__(self, client_dir, split, local_map, semantic_map, mmap=True,
+                 normal_local_index=0):
         self.client_dir = client_dir
         self.client_id = os.path.basename(os.path.normpath(client_dir))
         self.split = str(split).upper()
+        # 父语义里谁是 normal 由配置显式给出，供方法层（语义投影）交叉校验，
+        # 不能让上层默认"本地下标 0 一定是 normal"。
+        self.normal_local_index = int(normal_local_index)
         if self.split not in SPLITS:
             raise ValueError("split 必须是 %s 之一，收到 %r" % (SPLITS, split))
         self.local_map = dict((int(key), value) for key, value in local_map.items())

@@ -114,7 +114,8 @@ def build_client_datasets(cfg, root=None, base_dir=None, setting=None, clients=N
         _desc, local_map, derived = client_label_maps(client_dir, normal_local_index, semantic_map)
         result[name] = {}
         for split in splits:
-            dataset = FederatedNpyDataset(client_dir, split, local_map, derived, mmap=mmap)
+            dataset = FederatedNpyDataset(client_dir, split, local_map, derived, mmap=mmap,
+                                          normal_local_index=normal_local_index)
             result[name][LOADER_KEYS[split]] = dataset
     return result
 

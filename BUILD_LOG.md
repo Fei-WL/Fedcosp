@@ -38,6 +38,7 @@
 | 2026-10-12 | 多分类口径落地（每客户端私有头） | 按方案 §7“**MOMENT 共享语义头 + 客户端私有 4/5 类诊断头**”的原设计，新增 `task.target`：`shared`（原二分类语义头）/ `local`（每客户端自己的 4/5 类私有诊断头，类别数取自各自 `desc.json`，**不做任何跨数据源类别合并**）。改动：`multiclass_metrics`（accuracy、macro-F1、balanced acc、逐类 F1、OvR 宏平均 AUC、混淆矩阵、最差类）；`aggregate_client_metrics` 兼容两套键（混用口径时二分类支持数留 `None` 而不是算一半）；`FederatedClient` 按口径选 `local_y`/`semantic_y`；装配层按类别数分组构建私有头（CWRU 4 类与 PU/SEU 5 类各一份原型，冻结骨干在组内共享）；异构私有头没有共同初始状态，`fedavg`/`fedprox` 会**明确报错**而不是悄悄退化成 local_only。新增 `--target`。 | 用户：最终统计必须是多分类，二分类只是中间结果；先只管 local-only | 阶段三自检从 58 项扩到 **77 项全通过**（新增：多分类四项指标逐一与 sklearn 对照、混淆矩阵一致、缺类时 AUC 为 nan、逐类支持数合并、混用口径留空；以及私有头端到端：`client_num_class={Client1:4, Client3:5}`、无共同初始状态、两个客户端头形状不同、checkpoint 各自独立、异构头+fedavg 被拒绝）。二分类口径回归也通过。 | 完成 | 用多分类口径重跑 local-only 基线。 |
 | 2026-10-12 | 删除二分类实验结果 | 按用户要求删除二分类的实验产物：Git 里的两个 local-only 结果目录与 `outputs/logs/`（12 个文件，commit 内删除），服务器上的 `best.pt`、`outputs/archive/binary_fedavg_20261012/`、`outputs/logs/aborted_20261011_2153/`。**数字仍保留在本日志里**，只是不再保留产物文件。§3 代码门槛的 `outputs/server_validation_setting1/` 保留（是门槛证据，不是实验结果）。 | 用户：二分类的实验结果可以删掉了 | 删除后仓库与服务器都不再含二分类运行产物；`outputs/` 只剩门槛目录。 | 完成 | 无 |
 | 2026-10-12 | 多分类 local-only 正式重跑 | 启动两个多分类 local-only 基线：GPU2 = Setting2（14 客户端）、GPU3 = Setting1（5 客户端）。任务口径 `target=local`（每客户端私有 4/5 类头），其余参数与之前一致：`ROUNDS=100`、`LOCAL_EPOCHS=1`、`PATIENCE=10`、`MIN_ROUNDS=5`、batch 64、`num_workers=4`、RAdam lr 0.001、seed 3407。 | 提交 `8dcc8ce`，驱动 `scripts/federated/run_baselines.sh`，驱动日志 `outputs/logs/driver_mc.log` | 09:47 启动；09:55 状态：Setting2 第 3 轮（train_loss 1.4324 → 1.3495，VAL 客户端宏平均 0.2972 → **0.3989** 持续上升）、Setting1 第 1 轮（1.4185 → 1.2029，0.4550 → **0.5096**）。显存各约 1.85 GB（两个类别数分组 → 两份冻结骨干）。单轮 ≈1.8 min（Setting2）/ ≈3.5 min（Setting1）。**没有出现二分类那种“指标冻结”平台**——4/5 类基本均衡，退化解拿不到虚高的分数。 | 进行中 | 跑完后回收 TEST 的多分类指标（逐客户端 macro-F1、逐类 F1、balanced acc、OvR AUC、混淆矩阵）并同步结果。 |
+| 2026-10-12 | FedCoSP 方法 C1+C2 实现 | 按 `FEDCOSP_METHOD_SPEC.md` §4 M1/M2 与 §6 接口，新增 `models/fedcosp_modules.py`：**C1 语义投影**（`SemanticProjection`：由 `class_names` 规则化推导 π_i，与 `normal_local_index` 交叉校验，生成 $P_i\in\{0,1\}^{2\times K_i}$ 与其祖列和为 1；`project_labels` / `project_fine_probabilities`）与 **C2 公共语义多原型**（`PrototypeBank`：正常原型 + $M$ 个故障原型、余弦软分配 $a_{c,m}$、服务器按 $ΣS/ΣN$ 更新、空 slot 保留旧值并记录、占用率与两两相似度诊断；`prototype_match_loss`、`residual_budget_loss`、`collect_slot_stats`、`check_stat_shapes`）。数据层补 `FederatedNpyDataset.normal_local_index`，避免"下标 0 即 normal"的隐式假设。 | 用户：先实现方法的 C1/C2（C1 语义投影做规则化处理，C2 与 C1 一起完成） | 新增 `tests/verify_fedcosp.py`：**63 项全通过**。覆盖 spec §9.1（真实 Setting2 上每个客户端的每个 local_y 都能投影、与数据集 `semantic_map` 两条独立路径互证、$P_i$ 列和为 1）、§9.4（上行字典只有 normal/fault-slot 的加权和与权重、4 类与 5 类客户端形状完全相同、不含逐 fine 类键、非法键/缺键/维度错误被拒）、§9.3 的 C1/C2 部分（$\mathcal L_{match}$ 有限非负、正常类完全匹配时为 0、$\mathcal L_{res}$ 与手算一致且样本级不抵消）。阶段一/二/三回归仍全 PASS。**过程中修掉一个真 bug**：服务器更新统计量时把已经是加权和的 $S_i$ 又乘了一遍 $N_i$（重复计数），导致原型被放大 $N_i$ 倍。 | 完成 | 下一步 C3/M3（层级个性化与私有分支）按 spec §7 里程碑 1 推进。 |
 
 ## 第一步迁移记录（2026-10-10）
 
@@ -726,6 +727,46 @@ Setting1 逐客户端（macro-F1）：Client1 0.9875、Client2 1.0000、Client3 
 本轮是**单种子（3407）的正式结果**，可以进入结果表；但它只是 §6 的第 1 项（local-only 基线）。
 `Setting1` 按方案只作压力测试，不与 `Setting2` 合并算总分。跨种子的均值/标准差尚未做（§5 要求多
 种子），后续补。
+
+## FedCoSP 方法重新定锚（2026-10-12）
+
+### 依据与结论
+
+- 重新核对 `E:\BaiduSyncdisk\cloud\博士组会PPT\2026-09-29-费伟伦\2026-09-29-费伟伦-备注版.pptx` 第 6--9 页及备注后，确认 FedCoSP 的既定主线是：**Semantic Projection → Common-Semantic Multi-Prototype Learning → Hierarchical Personalization**。
+- 方法只在 `Normal/Fault` 父语义上协作，最终主任务仍是每个客户端的本地 4/5 类细粒度诊断；不能把此前冻结 MOMENT 的二分类 local-only/FedAvg 结果作为最终任务结果。
+- MOMENT 采用冻结基座上的共享 PEFT 微调；共享 PEFT/coarse head/公共原型可上行聚合，private residual adapter 与本地 fine head 永远留在客户端。
+- 新增设计文档：`FEDCOSP_METHOD_SPEC.md`。本次只完成方法规格和实现边界的修订，**未修改训练代码、配置或既有实验产物**。
+
+### 后续实现门槛
+
+实现必须先显式划分 shared/private state，再实现 multi-head loss、类级原型统计聚合和本地拓扑保护。服务器一轮一 epoch 的 Setting1 全量数据运行仍只用作本轮代码门槛，正式结果必须来自完整 Setting2 训练。
+
+### MOMENT backbone 对照修订（2026-10-12）
+
+- 新增对照意见明确区分了**诊断语义粒度**和**网络参数粒度**。前者是 FedCoSP 的 M1--M3 核心，后者是实现与容量选择；不将动态 layer-wise sharing 纳入当前方法贡献。
+- 将原规格中“第一版固定冻结 MOMENT”的表述改为受控假设：F1 为冻结 MOMENT + 完整 FedCoSP，F2 为冻结低层 + 高层共享 LoRA/adapter + 完整 FedCoSP（主候选），F3 为全参数/固定高层微调的上限检查。
+- 私有残差分支改为接收共享投影前特征和共享语义特征，即 $z_i^p=A_i(h,z_i^s)$，避免 coarse 投影压缩后本地细粒度信息无法恢复。
+- 本次只修订方法规格与本日志；未修改训练代码、配置或实验产物。
+
+### FedCoSP 查新与贡献边界（2026-10-12）
+
+- 系统核查了 FedIFL、FedAlign、FedPCL、FedProto、FedTGP、FedCRL/FedCoSR、FedCPG、FedCPD、旋转机械 PFL、FedBDFT、FedMGP、FedDPA 和 Fed-GCD。新增报告 NOVELTY_REVIEW_FEDCOSP.md。
+- 结论：FedIFL 是最接近的故障诊断工作，但它显式构造 global fine-label union、用生成器和 invariant/specific disentanglement 进行源到目标诊断；FedCoSP 只能以不构造 fine-label union、仅共享父语义、无类别对应多原型软组成和 local fine-preservation 的组合立足。
+- 当前结论为 PROCEED WITH CAUTION：没有发现完全同构的工作，不应否定 idea；但若实现退化为 shared-private PFL 加普通 class-prototype loss，则 novelty claim 不成立。
+- 本次只新增查新文档和日志，未修改训练代码、配置或实验产物。
+
+### 方法规格与查新结果对齐（2026-10-12）
+
+- 修订 `FEDCOSP_METHOD_SPEC.md`：将本地 fine 类原型上行改为固定大小的 Normal/Fault-slot 加权和与权重；类别分组和软分配只在客户端发生，服务器不接收逐 fine 类向量或标识。该通信协议仍不提供形式化隐私保证。
+- 把 prototype matching 明确为客户端可微损失，把公共原型分散/空 slot 监测放在服务器统计更新侧；不再把对固定原型库无效的分散项写进客户端总损失。
+- 明确共享投影前特征进入私有分支、样本级残差预算、TRAIN 内的本地类间关系锚点，以及只对本批实际出现的类别计算原型/拓扑项。
+- 将本地线性头（F0a）与 FedRep 风格联邦共享投影（F0b）分开；F3 固定为全参数微调上限检查，F2 专指 MOMENT 内部高层 LoRA/adapter。新增相同 F2 容量下的无语义机制对照。
+- 同步更正 `NOVELTY_REVIEW_FEDCOSP.md` 中的上传统计量描述。未改训练代码、配置或实验产物；所有实现与效果仍待后续验证。
+
+### Markdown 公式格式统一（2026-10-12）
+
+- 已核查项目内 6 份 `.md`：行内公式统一为 `$...$`，独立公式统一为单独成行的 `$$` 包裹；本轮实际转换位于方法规格与本日志。
+- 检查结果：无旧式 LaTeX 定界符、未闭合公式或未闭合代码围栏；代码块内容未改动。此次是文档格式调整，未运行模型实验。
 
 ## 记录规则
 
