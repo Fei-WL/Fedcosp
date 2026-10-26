@@ -820,6 +820,44 @@ Client3 0.6083（PU）、Client4 0.8691（SEU-B）、Client5 0.6523（SEU-G）�
 4. **Setting1 反而更高**：5 客户端、每客户端数据更多（58,907 vs 35,760），且同源条件已被合并，
    协同难度低于 14 客户端的细粒度异构划分。两者口径不同，不合并比较。
 
+## FedCoSP 门槛与真实 MOMENT 验证（2026-10-26）
+
+### 真实权重下的方法链路验证（组件级）
+
+本地没有安装 `momentfm`，所以方法自检一直用注入的假骨干；本次在 A6000 上用**真实
+`MOMENT-1-base` 权重**把每个组件单独过了一遍：
+
+| 检查 | 结果 |
+| --- | --- |
+| `MomentEmbedder` 构造 | 成功，`embedding_dim=768`，全部参数冻结 |
+| 真实骨干的 buffer | **只有 1 个**：`patch_embedding.position_embedding.pe`（`1×5000×768`）——正是必须排除的冻结浮点 buffer |
+| 状态划分 | shared 4 键 / **197,384 字节**，Client1（K=4）与 Client9（K=5）完全相同 |
+| 私有侧 | 112,400 vs 112,788 字节（差在 fine head 的 4 vs 5 输出），确认随 $K_i$ 变且不进共享状态 |
+| 前向 | coarse `[B,2]`、fine `[B,4]` / `[B,5]` |
+| 真实数据联合损失 | 1.7310（fine 1.3919 / coarse 0.6709 / hierarchy 0.0366 / match 0.0 / residual 0.0） |
+| 反传 | 梯度只在 `fine_head` 与 `shared_projection`，骨干无梯度 |
+| 上行统计量 | 4 个键、形状与 $K_i$ 无关、无 `grad_fn` |
+| 跨 $K_i$ 聚合 | 两个客户端的共享状态可 `fedavg` |
+
+### 服务器门槛（spec §9.6，**门槛数据，不是实验结果**）
+
+配置 `configs/fedcosp/fedcosp_gate_setting1.json`（完整 Setting1、5 客户端、`rounds=1`、
+`local_epochs=1`，超参为明确标注的占位值）：
+
+- 退出码 0，耗时 **295.9 s**，`outputs/fedcosp_gate_setting1/` 五个产物齐全；
+- 共享参数 49,346 个（`shared_projection` 64×768+64 与 `coarse_head` 2×64+2）、私有参数 28,100 个；
+- 第 0 轮：训练样本 58,907、`train_loss` 1.5041、VAL fine 客户端宏平均 0.5071
+  （各客户端 0.5621 / 0.5726 / 0.3112 / 0.7420 / 0.3476）；
+- checkpoint 结构正确：顶层含 `shared_state`（4 键）、`private_states`（5 个客户端，
+  fine head 形状 `(4,96)` ×2 与 `(5,96)` ×3）、`prototypes`（正常 `64`、故障 `3×64`）、`partition`；
+- 旁证：`--set` 现在支持任意深度的点号路径（如 `fedcosp.loss_weights.match=0.2`）。
+
+**观察：第 0 轮原型库最大两两余弦 = 0.9996（接近坍塌）。** 原因是 `shared_projection` 尚未训练，
+各 fine 类的 `z_s` 均值几乎同向，$\tau_p=0.5$ 下软分配近似均匀，于是每个 slot 得到几乎相同的加权
+均值。这不是代码错误，但说明 **M2 的"多原型"在训练早期会退化成单中心**，需在正式实验中逐轮监控
+`max_pairwise_cosine`（轮次日志已打印），并通过 $\tau_p$ 选择或 warm-up 让 slot 分开；否则
+"单 fault prototype" 的消融会与 M>1 无法区分。
+
 ## 记录规则
 
 - 迁移记录必须给出来源提交、来源相对路径、目标相对路径和文件校验值。
