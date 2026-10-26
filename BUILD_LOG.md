@@ -878,6 +878,21 @@ Client3 0.6083（PU）、Client4 0.8691（SEU-B）、Client5 0.6523（SEU-G）�
   即去层级、$\lambda_r{=}0$ 即去残差），所以**搜索与消融是同一批实验**。
 - 预算：筛选 50 轮 × ~22 配置 + 确认 100 轮 × 3 seed + 消融，约 **85 GPU 小时**（4 卡约 22 h）。
 
+## S 阶段筛选启动（2026-10-26）
+
+正式配置定稿（`configs/fedcosp/rotatebearing_fedcosp_setting2.json` 全部 TBD 已填），
+`scripts/fedcosp/00_sweep_setting2.sh` 按批启动，每批 4 个 run 各占一张 A6000，
+全量 Setting2、50 轮、`patience=0`（等预算）、seed 3407。**S 阶段产物不是结果**，只用于按 VAL 选参。
+
+| 批次 | 内容 | 目的 |
+| --- | --- | --- |
+| 1 | base、f0b_none（全部权重 0）、no_match（$\lambda_p{=}0$）、no_residual（$\lambda_r{=}0$） | 建立参考点 + 三个"关掉一项"的消融信号 |
+| 2 | $M{=}2$、$M{=}6$、$\tau_p{=}0.05$、$\tau_p{=}0.2$ | M2 的原型数与温度 |
+| 3 | $\lambda_c{=}1.0$、$\lambda_p{=}0.5$、$\lambda_h{=}0.5$、$\lambda_r{=}0.2$ | 权重上调方向 |
+| 4 | $D_s{=}256$、no_hierarchy、no_topology、warmup=0 | 维度 + M3 的两个子项 + warm-up 规则本身 |
+
+2026-10-26 14:44 启动第 1 批（4 个进程、4 张卡各 1.46 GB）。
+
 ## 记录规则
 
 - 迁移记录必须给出来源提交、来源相对路径、目标相对路径和文件校验值。
