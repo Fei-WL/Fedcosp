@@ -43,10 +43,11 @@
       "match": 0.1,
       "residual": 0.05,
       "hierarchy": 0.1,
-      "topology": 0.0
+      "topology": 0.1
     },
-    "topology_anchor": "TBD",
-    "_notes": "residual_budget 先用 1.0（门槛实测不构成约束），P0 pilot 后按 ||z_p|| 的 P90 校准；prototype_warmup_rounds 与 update_guard 是待批准的新规则，见方案 §1.2。"
+    "topology_anchor": "warmup_snapshot",
+    "topology_warmup_epochs": 3,
+    "_notes": "residual_budget 先用 1.0（门槛实测不构成约束），P0 pilot 后按 ||z_p|| 的 P90 校准；topology_anchor 取本地 warm-up 快照（TRAIN-only，算完即恢复联邦起点）；prototype_warmup_rounds 与 update_guard 是待批准的新规则，见方案 §1.2。"
   },
   "dataloader": {
     "batch_size": 64,

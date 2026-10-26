@@ -12,6 +12,7 @@
 * VAL 选择与早停用 **fine 的 client_macro_f1**，TEST 在最佳状态上只评估一次。
 """
 
+import copy
 import json
 import os
 import random
@@ -22,7 +23,8 @@ from federated.aggregation import fedavg
 from federated.metrics import aggregate_client_metrics, per_client_key
 from federated.state_partition import describe as partition_description
 from federated.state_partition import load_private_state, load_shared_state, private_state
-from models.fedcosp_modules import PrototypeBank, make_public_summary
+from models.fedcosp_modules import (_finite_scalar, _require_number, PrototypeBank,
+                                    make_public_summary)
 
 SUPPORTED_ALGORITHMS = ("local_only", "fedavg", "fedprox")
 
@@ -54,6 +56,20 @@ class FedCoSPServer(object):
         self.per_client_metric = per_client_key(self.selection_metric)
         self.per_client_stop_metric = per_client_key(self.stop_metric)
         self.seed = cfg.get("seed")
+
+        # 原型库的两条预声明规则（见 FEDCOSP_HYPERPARAMETER_PLAN.md §1.2）
+        fedcosp = cfg.get("fedcosp", {})
+        self.prototype_warmup_rounds = int(_require_number(
+            fedcosp.get("prototype_warmup_rounds", 0), "fedcosp.prototype_warmup_rounds"))
+        if self.prototype_warmup_rounds < 0:
+            raise ValueError("prototype_warmup_rounds 不能为负")
+        self.prototype_update_guard = bool(fedcosp.get("prototype_update_guard", False))
+        self.prototype_collapse_threshold = None
+        if self.prototype_update_guard:
+            self.prototype_collapse_threshold = _finite_scalar(
+                _require_number(fedcosp.get("prototype_collapse_threshold"),
+                                "fedcosp.prototype_collapse_threshold"),
+                "fedcosp.prototype_collapse_threshold", minimum=-1.0, maximum=1.0)
 
         first = clients[sorted(clients)[0]].model
         self.partition = partition_description(first)
@@ -126,8 +142,12 @@ class FedCoSPServer(object):
             self._broadcast_shared(self.global_shared)
         # local_only：不聚合共享状态，各客户端继续训练自己的共享+私有参数
 
-        # 原型库更新只由**本轮参与客户端**的统计量驱动（空 slot 保留旧值）
-        bank_update = self.bank.update_from_stats([item["stats"] for item in results])
+        # 原型库更新只由**本轮参与客户端**的统计量驱动（空 slot 保留旧值）。
+        # 两条预先声明的规则（FEDCOSP_HYPERPARAMETER_PLAN.md §1.2）：
+        #   1) warm-up：前 N 轮不更新，让表征先靠 L_fine+L_coarse 把故障类分开；
+        #   2) collapse guard：候选库若退化（最大两两余弦超过阈值）就保留旧库并记录，
+        #      绝不把坍塌统计写进去。阈值必须显式配置，没有隐式默认值。
+        bank_update = self._update_bank(results, round_idx)
 
         per_client, summary, coarse = self.evaluate_clients("val")
         metric = summary.get(self.selection_metric)
@@ -183,11 +203,54 @@ class FedCoSPServer(object):
         self.log("           各客户端 VAL fine macro-F1: %s"
                  % ", ".join("%s=%.4f" % (client_id, per_client[client_id]["macro_f1"])
                              for client_id in sorted(per_client)))
-        self.log("           原型库：已初始化 slot %d  非空 slot %s  最大两两余弦 %s"
-                 % (self.bank.initialized_slots(), bank_update["fault_slots"],
+        slots = bank_update.get("fault_slots")
+        skipped = bank_update.get("skipped")
+        self.log("           原型库：已初始化 slot %d  %s  最大两两余弦 %s  slot_share %s"
+                 % (self.bank.initialized_slots(),
+                    ("本轮跳过（%s）" % skipped) if skipped else ("非空 slot %s" % slots),
                     "%.4f" % self.bank.max_pairwise_cosine()
-                    if self.bank.max_pairwise_cosine() is not None else "n/a"))
+                    if self.bank.max_pairwise_cosine() is not None else "n/a",
+                    "%.3f" % bank_update["slot_share"]
+                    if bank_update.get("slot_share") is not None else "n/a"))
+        if round_idx == 0:
+            infos = [(cid, client.topology_info) for cid, client in sorted(self.clients.items())
+                     if getattr(client, "topology_info", None)]
+            if infos:
+                self.log("           拓扑锚点（本地 warm-up %s epoch，仅 TRAIN）：%s"
+                         % (infos[0][1].get("warmup_epochs"),
+                            ", ".join("%s K=%d 缺失类=%s"
+                                      % (cid, info["num_classes"], info["missing_classes"])
+                                      for cid, info in infos)))
         return record
+
+    def _update_bank(self, results, round_idx):
+        """按预声明规则更新原型库，返回可记录的更新报告。"""
+        stats_list = [item["stats"] for item in results]
+        if round_idx < self.prototype_warmup_rounds:
+            return {"skipped": "warmup",
+                    "warmup_rounds": self.prototype_warmup_rounds,
+                    "max_pairwise_cosine": self.bank.max_pairwise_cosine(),
+                    "slot_share": self.bank.diagnostics()["slot_share"]}
+
+        # 先在副本上试更新，检查是否会坍塌；只有通过才写回同一个 bank 对象
+        # （客户端持有 bank 的引用，必须原地更新，不能替换对象）
+        probe = copy.deepcopy(self.bank)
+        candidate = probe.update_from_stats(stats_list)
+        max_cosine = probe.max_pairwise_cosine()
+        if (self.prototype_update_guard and self.prototype_collapse_threshold is not None
+                and max_cosine is not None
+                and max_cosine > self.prototype_collapse_threshold):
+            return {"skipped": "collapse_guard",
+                    "candidate_max_pairwise_cosine": max_cosine,
+                    "threshold": self.prototype_collapse_threshold,
+                    "fault_slots": candidate["fault_slots"],
+                    "max_pairwise_cosine": self.bank.max_pairwise_cosine(),
+                    "slot_share": self.bank.diagnostics()["slot_share"]}
+
+        self.bank.load_state_dict(probe.state_dict())
+        candidate["max_pairwise_cosine"] = self.bank.max_pairwise_cosine()
+        candidate["slot_share"] = self.bank.diagnostics()["slot_share"]
+        return candidate
 
     def _bank_snapshot(self):
         return {

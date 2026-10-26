@@ -16,8 +16,11 @@ import torch
 
 from federated.aggregation import fedprox_penalty
 from federated.metrics import binary_metrics, multiclass_metrics
-from federated.state_partition import load_shared_state, shared_state
-from models.fedcosp_modules import check_weights, collect_slot_stats, detach_stats, fedcosp_loss
+from federated.state_partition import (load_private_state, load_shared_state, private_state,
+                                       shared_state)
+from models.fedcosp_modules import (LOSS_TERMS, _require_number, check_weights,
+                                    collect_slot_stats, detach_stats, fedcosp_loss,
+                                    topology_anchor_from_loader)
 
 
 class FedCoSPClient(object):
@@ -42,11 +45,24 @@ class FedCoSPClient(object):
 
         fedcosp = cfg.get("fedcosp", {})
         self.loss_weights = check_weights(fedcosp.get("loss_weights"))
-        self.residual_budget = fedcosp.get("residual_budget")
-        if self.residual_budget is None or str(self.residual_budget).upper() == "TBD":
-            raise ValueError("fedcosp.residual_budget 仍未确定（TBD）：必须在实验前固定，"
-                             "不能由代码给隐式默认值")
-        self.topology_anchor = None      # 里程碑 3 才接入
+        self.residual_budget = _require_number(fedcosp.get("residual_budget"),
+                                               "fedcosp.residual_budget")
+        # 拓扑锚点（M3 的关系保持项）。spec §10.4 只允许两种来源，且必须显式配置。
+        self.topology_source = str(fedcosp.get("topology_anchor", "none")).lower()
+        if self.topology_source not in ("none", "warmup_snapshot"):
+            raise ValueError("fedcosp.topology_anchor 只支持 none / warmup_snapshot，收到 %r"
+                             "（EMA teacher 尚未实现）" % self.topology_source)
+        self.topology_warmup_epochs = 0
+        if self.topology_source == "warmup_snapshot":
+            self.topology_warmup_epochs = int(_require_number(
+                fedcosp.get("topology_warmup_epochs"), "fedcosp.topology_warmup_epochs"))
+            if self.topology_warmup_epochs < 0:
+                raise ValueError("topology_warmup_epochs 不能为负")
+        elif self.loss_weights["topology"] > 0:
+            raise ValueError("loss_weights.topology > 0 但 fedcosp.topology_anchor=none："
+                             "要么给锚点来源，要么把权重设为 0")
+        self.topology_anchor = None      # 首轮开始时按 warmup_snapshot 计算并冻结
+        self.topology_info = None
 
         self.num_examples = len(loaders["train"].dataset)
         self.model.to(device)
@@ -83,9 +99,60 @@ class FedCoSPClient(object):
                                    weight_decay=self.weight_decay)
         raise ValueError("不支持的优化器：%s" % self.optimizer_name)
 
+    # ------------------------------------------------------------------ 拓扑锚点
+    def ensure_topology_anchor(self):
+        """首轮前用本地 warm-up 快照生成 $T_i$，并**恢复联邦起点**。
+
+        做法：保存当前的共享/私有状态 → 只用本地 TRAIN 训练 ``topology_warmup_epochs`` 个 epoch
+        （只算 $L_{fine}+\\lambda_c L_{coarse}$，不涉及原型库）→ 无梯度遍历求各类 $(z^s+z^p)$ 的
+        余弦 Gram → **恢复保存的状态**。因此锚点是"一份丢弃的本地模型"的关系几何，
+        联邦训练的起点仍然在所有客户端之间保持一致。
+        """
+        if self.topology_source == "none" or self.topology_anchor is not None:
+            return self.topology_anchor
+
+        saved_shared = shared_state(self.model)
+        saved_private = private_state(self.model)
+        was_training = bool(self.model.training)
+        try:
+            self.model.train()
+            if self.topology_warmup_epochs > 0:
+                optimizer = self._make_optimizer()
+                coarse_weight = float(self.loss_weights["coarse"])
+                for _epoch in range(self.topology_warmup_epochs):
+                    for batch in self.loaders["train"]:
+                        x, local_y, semantic_y, padding_mask = batch
+                        x = x.to(self.device, non_blocking=True)
+                        mask = padding_mask.to(self.device, non_blocking=True)
+                        target = local_y.squeeze(1).long().to(self.device)
+                        coarse_target = semantic_y.reshape(-1).long().to(self.device)
+                        optimizer.zero_grad()
+                        outputs = self.model(x, mask)
+                        loss = torch.nn.functional.cross_entropy(outputs["fine_logits"], target)
+                        if coarse_weight > 0:
+                            loss = loss + coarse_weight * torch.nn.functional.cross_entropy(
+                                outputs["coarse_logits"], coarse_target)
+                        loss.backward()
+                        optimizer.step()
+            # 锚点遍历必须 eval：否则 dropout 与 BN 统计量会让同一份 TRAIN 给出不同几何
+            self.model.eval()
+            anchor, info = topology_anchor_from_loader(
+                lambda batch: self.model.embed(*self._split(batch)),
+                self.loaders["train"], self.projection.num_classes)
+        finally:
+            # 无论成功与否，都把联邦起点恢复回去（锚点是外部参考，不改训练起点）
+            load_shared_state(self.model, saved_shared)
+            load_private_state(self.model, saved_private)
+            self.model.train(was_training)
+
+        self.topology_anchor = anchor
+        self.topology_info = dict(info, warmup_epochs=self.topology_warmup_epochs)
+        return self.topology_anchor
+
     # ------------------------------------------------------------------ 训练
     def train_round(self, shared, round_idx):
         """本地训练一轮；``shared`` 是服务器下发的共享状态（``None`` 表示不重置）。"""
+        self.ensure_topology_anchor()
         self._seed_local(round_idx)
         if shared is not None:
             load_shared_state(self.model, shared)
@@ -155,6 +222,7 @@ class FedCoSPClient(object):
         """返回 fine（本地 $K_i$ 类）与 coarse（Normal/Fault）两套指标。"""
         if split not in self.loaders:
             raise ValueError("未知 split：%s" % split)
+        self.ensure_topology_anchor()
         self.model.eval()
         fine_labels, fine_probabilities = [], []
         coarse_labels, coarse_probabilities = [], []

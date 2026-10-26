@@ -413,6 +413,10 @@ class PrototypeBank(nn.Module):
 
         ``min_slot_weight`` 只在调用方给出时才计算 ``supported_slots``——"有效原型"必须
         按累计权重阈值定义，阈值是实验前固定的量，因此没有默认值。
+
+        ``slot_share`` 是**单个 slot 占总权重的最大比例**（0.5 表示两个 slot 各半，1.0 表示
+        所有故障质量都压在一个 slot 上）。它是判断"M>1 是否真的用上了多个 slot"的关键指标：
+        只看 macro-F1 无法区分"多原型有效"与"多原型坍缩成单原型"。
         """
         filled = self._filled_fault_mask()
         ones = self.fault_prototypes[filled]
@@ -420,6 +424,9 @@ class PrototypeBank(nn.Module):
         if ones.shape[0] >= 2:
             unit = torch.nn.functional.normalize(ones, dim=1)
             pairwise = (unit @ unit.t()).tolist()
+        weights = self.fault_weights
+        total = float(weights.sum().item())
+        slot_share = float(weights.max().item()) / total if total > 0 else None
         report = {
             "normal_filled": self.has_normal,
             "initialized_slots": self.initialized_slots(),
@@ -432,6 +439,7 @@ class PrototypeBank(nn.Module):
             "fault_norms": [float(value) for value in self.fault_prototypes.norm(dim=1).tolist()],
             "fault_pairwise_cosine": pairwise,
             "max_pairwise_cosine": self.max_pairwise_cosine(),
+            "slot_share": slot_share,
             "init_strategy": self.init_strategy,
             "init_seed": self.init_seed,
         }
@@ -699,6 +707,54 @@ def gram_matrix(representations):
     return unit @ unit.t()
 
 
+def topology_anchor_from_loader(embed_fn, loader, num_classes, device=None):
+    """用一次无梯度遍历生成本地关系锚点 $T_i\\in\\mathbb R^{K_i\\times K_i}$。
+
+    $T_i$ 是"每个 fine 类的联合表示均值"之间的余弦 Gram，只由本客户端的 TRAIN 数据产生，
+    属于**隐私侧**资产：永不上行，只存在本地/checkpoint 里（spec §4 M3）。
+
+    联合表示取 **$[z^s,\\,z^p]$ 的拼接**而不是相加：$D_s$ 与 $D_p$ 允许不同（例如 128/64），
+    相加在维度不等时无定义；拼接也与 fine head 实际消费的输入一致。
+
+    缺失类（TRAIN 里没有样本的类）无法定义方向，其行列填 0 并记录；消费方
+    （:func:`fedcosp_loss`）只会取"本批出现的类"构成的子矩阵，所以 0 行不会被用到。
+    """
+    sums = None
+    counts = torch.zeros(int(num_classes), dtype=torch.float64)
+    with torch.no_grad():
+        for batch in loader:
+            shared, private = embed_fn(batch)
+            shared = torch.as_tensor(shared, dtype=torch.float64)
+            private = torch.as_tensor(private, dtype=torch.float64)
+            if shared.shape[0] != private.shape[0]:
+                raise ValueError("共享/私有表征的样本数不一致：%d vs %d"
+                                 % (shared.shape[0], private.shape[0]))
+            combined = torch.cat([shared, private], dim=1)
+            labels = torch.as_tensor(batch[1]).reshape(-1).long()
+            if combined.shape[0] != labels.shape[0]:
+                raise ValueError("表征样本数 %d 与标签数 %d 不一致"
+                                 % (combined.shape[0], labels.numel()))
+            if sums is None:
+                sums = torch.zeros(int(num_classes), combined.shape[1], dtype=torch.float64)
+            sums.index_add_(0, labels, combined)
+            counts.index_add_(0, labels, torch.ones_like(labels, dtype=torch.float64))
+
+    if sums is None:
+        raise RuntimeError("TRAIN 没有任何样本，无法生成拓扑锚点")
+    dim = int(num_classes)
+    anchor = torch.zeros(dim, dim)
+    present = [index for index in range(dim) if float(counts[index]) > 0]
+    if len(present) < 2:
+        raise ValueError("TRAIN 里只有 %d 个类，无法定义类间关系锚点" % len(present))
+    means = torch.stack([sums[index] / counts[index] for index in present], dim=0)
+    sub = gram_matrix(means.to(torch.float32))
+    index_tensor = torch.tensor(present, dtype=torch.long)
+    anchor[index_tensor.unsqueeze(1), index_tensor.unsqueeze(0)] = sub
+    return anchor, {"present_classes": present,
+                    "num_classes": dim,
+                    "missing_classes": [c for c in range(dim) if c not in present]}
+
+
 def js_divergence(logits_a, probabilities_b, epsilon=1e-8):
     """两个分布之间的 Jensen–Shannon 散度（自然对数，取均值）。"""
     log_a = torch.log_softmax(logits_a, dim=1)
@@ -791,18 +847,23 @@ def fedcosp_loss(outputs, local_y, projection, bank, weights, residual_budget,
         if topology_anchor is None:
             raise ValueError("loss_weights['topology'] > 0 但没有给 topology_anchor"
                              "（本地 warm-up 快照或 EMA teacher，spec §10.4）")
+        anchor = torch.as_tensor(topology_anchor, dtype=torch.float32)
+        expected = int(fine_logits.shape[1])
+        if tuple(anchor.shape) != (expected, expected):
+            raise ValueError("topology_anchor 应为完整的 [K_i, K_i] = [%d, %d]，实际 %s"
+                             % (expected, expected, tuple(anchor.shape)))
         if len(indices) < 2:
+            # 本批只有一个类：类间关系无定义，记 0（与 match 项同样的约定）
             parts["topology"] = shared.new_zeros(())
         else:
-            combined = shared + outputs["private_embedding"]
-            current = gram_matrix(class_means(combined, local_y,
-                                              fine_logits.shape[1])[0])
-            anchor = torch.as_tensor(topology_anchor, dtype=current.dtype,
-                                     device=current.device)
-            if anchor.shape != current.shape:
-                raise ValueError("topology_anchor 形状应为 %s，实际 %s"
-                                 % (tuple(current.shape), tuple(anchor.shape)))
-            parts["topology"] = ((current - anchor) ** 2).sum()
+            # 与锚点一致：联合表示用 [z^s, z^p] 的**拼接**（$D_s$ 与 $D_p$ 允许不同）
+            combined = torch.cat([shared, outputs["private_embedding"]], dim=1)
+            combined_means = class_means(combined, local_y, expected)[0]
+            current = gram_matrix(combined_means)
+            # 锚点是 [K_i, K_i]，按**本批实际出现的类**取子矩阵再比较；
+            # 不能直接比全矩阵，否则缺席的类会让形状对不上
+            reference = anchor.to(device=current.device)[indices][:, indices]
+            parts["topology"] = ((current - reference) ** 2).sum()
     else:
         parts["topology"] = shared.new_zeros(())
 

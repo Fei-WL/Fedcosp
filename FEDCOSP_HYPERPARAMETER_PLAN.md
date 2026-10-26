@@ -161,25 +161,29 @@ residual 0`。据此把 $\lambda_c=0.5$、$\lambda_h=0.1$、$\lambda_p=0.1$、$\
 
 F2/F3 另计（F2 需先做 LoRA 注入可行性，F3 需改显存策略）。
 
-## 3b. 三个模块的覆盖情况（务必区分"完整"和"完整减拓扑"）
+## 3b. 三个模块的覆盖情况
 
-按 spec §7 的里程碑 4 "Full FedCoSP = M1+M2+M3 联合"，本次方案的实际覆盖：
+按 spec §7 的里程碑 4「Full FedCoSP = M1+M2+M3 联合」，2026-10-26 完成 topology 后**三项齐备**：
 
-| 模块 | 子项 | 本次是否包含 | 说明 |
-| --- | --- | --- | --- |
-| **M1** 语义投影 | $\pi_i$、$P_i$、$\mathcal L_{coarse}$ | ✅ | 完整 |
-| **M2** 多原型 | 原型库、软分配 $\mathcal L_{match}$、slot 统计聚合 | ✅ | 完整（含 warm-up 与 update guard 两条新规则） |
-| **M3** 层级个性化 | 私有 adapter + 私有 fine head | ✅ | 完整 |
-| M3 | 层级一致性 $\mathcal L_{hier}$（JS） | ✅ | 完整 |
-| M3 | 残差预算 $\mathcal L_{res}$ | ✅ | 完整 |
-| **M3** | **本地拓扑保持 $\mathcal L_{topo}$ + $T_i$** | ❌ | **缺**：锚点方案未定（spec §10.4：warm-up 快照 vs EMA teacher），权重暂 0 |
+| 模块 | 子项 | 状态 |
+| --- | --- | --- |
+| **M1** 语义投影 | $\pi_i$、$P_i$、$\mathcal L_{coarse}$ | ✅ |
+| **M2** 多原型 | 原型库、软分配 $\mathcal L_{match}$、slot 聚合 + warm-up + 坍塌守卫 | ✅ |
+| **M3** 层级个性化 | 私有 adapter + 私有 fine head | ✅ |
+| M3 | 层级一致性 $\mathcal L_{hier}$（JS） | ✅ |
+| M3 | 残差预算 $\mathcal L_{res}$ | ✅ |
+| **M3** | **本地拓扑保持 $\mathcal L_{topo}$ + $T_i$** | ✅ 2026-10-26 实现（warm-up 快照来源） |
 
-因此本次运行应命名为 **"F1 − topology"**，而不是"完整 FedCoSP"。两条路：
+$T_i$ 的实现要点（与 spec §4 M3 同步）：
 
-* **路线 A（先跑）**：按现方案跑，结论表述为"M1+M2+M3（不含 topology）"，等 topology 方案定了再补这一行；
-  好处是尽早拿到方法是否有效的信号。
-* **路线 B（先补拓扑）**：先实现 $T_i$（用 TRAIN 的 warm-up 快照，最简单且不引入 teacher 的第二份前向）
-  与 $\mathcal L_{topo}$（约 1–2 h 代码 + 测试），再按 M1+M2+M3 全量跑；代价是推迟开跑。
+- 联合表征取 $[z^s,z^p]$ 的**拼接**（$D_s\neq D_p$ 时才成立，相加无定义）；
+- $T_i$ 是 $K_i\times K_i$ 的余弦 Gram，TRAIN 缺席类的行列填 0 并记录，损失只取本批出现类的子矩阵；
+- 来源固定为本地 warm-up 快照：保存状态 → 本地训练 `topology_warmup_epochs` 轮（只用
+  $\mathcal L_{fine}+\lambda_c\mathcal L_{coarse}$）→ 无梯度遍历求 $T_i$ → **恢复状态**。
+  锚点属隐私侧资产，永不上行。
+
+warm-up 的额外开销：3 epoch 训练 + 1 次前向 ≈ 每轮 Setting2 全量的 3.5 倍 ≈ **6 min/次运行**。
+
 
 ## 5. 需要新增的代码（约 40 行 + 测试）
 

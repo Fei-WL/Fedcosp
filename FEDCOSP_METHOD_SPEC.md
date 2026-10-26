@@ -142,6 +142,13 @@ $$
 
 第一版统计更新的公共原型在客户端损失中作为下发锚点，不通过客户端反向传播更新；因此不能把仅依赖原型间距离的 `prototype separation loss` 写进客户端总损失并声称它能训练原型。所有客户端使用同一轮下发的原型库，保证 slot 索引一致。需记录 slot 占用率、两两相似度和有效 slot 数；若发生坍塌，先按预先写明的服务器重置规则或可训练原型方案作为独立变体验证，不在正式运行中临时更换更新方式。
 
+**两条预先声明的更新规则**（2026-10-26 定，依据 `FEDCOSP_HYPERPARAMETER_PLAN.md` §1.2 的机理探针）：
+
+1. **原型 warm-up**：前 `prototype_warmup_rounds` 轮只计算 $\mathcal L_{match}$、**不用统计量更新原型库**。原因是未训练的共享投影会让各 fault 类均值几乎同向（实测两两余弦 0.997–0.999），此时无论 $\tau_p$ 取多少，每个 slot 的加权和都平行于同一方向，归一化后必然相同——多原型会在第一轮就退化成单中心。这段 warm-up 让 $\mathcal L_{fine}+\mathcal L_{coarse}$ 先把故障类型在 $z^s$ 中分开。
+2. **坍塌守卫**：每次更新前先在副本上试算，若候选库的最大两两余弦超过 `prototype_collapse_threshold`（$[-1,1]$ 内、必须显式配置），则**保留旧库**并在轮次记录里标记 `collapse_guard`，绝不写入坍塌统计。
+
+同时记录 `slot_share`（单个 slot 占总权重的最大比例）：只看 fine macro-F1 无法区分"多原型有效"与"多原型退化成单原型"，所以 $M{=}1$ 与 $M{>}1$ 的消融必须同时报告该指标。
+
 原型数量 $M$、共同原型初始化方式与空 slot 的处理阈值是待选项，不应在论文中预设为事实。先在 $M\in\{2,4,6\}$ 上使用 VAL 选择，再固定后进行正式多种子实验。
 
 ### M3. Hierarchical Personalization
@@ -170,14 +177,20 @@ $$
 \mathcal L_{hier}=\operatorname{JS}\bigl(\operatorname{softmax}(\hat y^{coarse}),p_{i\to coarse}\bigr).
 $$
 
-客户端内关系保护采用本地 fine 类原型的相似度矩阵。先由只使用 TRAIN 的本地 warm-up 模型或 EMA teacher 产生 $T_i$，训练中使当前 fine 表征 $z^s+z_i^p$ 的类原型关系矩阵接近 $T_i$：
+客户端内关系保护采用本地 fine 类原型的相似度矩阵 $G(\cdot)$（**余弦** Gram，与方向匹配口径一致）。$T_i$ 由只使用 TRAIN 的本地 warm-up 模型产生：训练中使当前 fine 表征的关系矩阵接近 $T_i$：
 
 $$
 \mathcal L_{topo}=\left\|G(Q_i)-T_i\right\|_F^2,
-\qquad Q_i=\{\operatorname{mean}(z^s+z_i^p\mid y_i^{fine}=c)\}_{c\in\mathcal Y_i^{fine}}.
+\qquad Q_i=\{\operatorname{mean}([z^s,z_i^p]\mid y_i^{fine}=c)\}_{c\in\mathcal Y_i^{fine}}.
 $$
 
-这项约束只在一个客户端内部计算和保留，不能把各客户端类别错误地对齐。只对 TRAIN 中有样本的类别形成成对关系；若某轮某类缺席，使用本地累计原型或跳过该类对，不能用零向量代替。锚点取本地 warm-up 快照还是 EMA teacher，须通过消融决定。
+联合表征取 **$[z^s,\,z_i^p]$ 的拼接**而非相加：$D_s$ 与 $D_p$ 允许不同（例如 128/64），相加在维度不等时无定义；拼接也与 fine head 的实际输入一致。
+
+$T_i$ 的空间是 $K_i\times K_i$：第 $c$ 行第 $c'$ 列是类 $c$ 与类 $c'$ 的联合表征均值余弦。TRAIN 中缺席的类无法定义方向，其行列填 0 并记录；损失只取**本批实际出现的类**构成的子矩阵，因此不会用到 0 行。这样即使某轮某类缺席也不需要"零向量代替"。
+
+锚点来源固定为**本地 warm-up 快照**（EMA teacher 留作后续变体）：客户端保存当前共享/私有状态 → 只用本地 TRAIN 训练 `topology_warmup_epochs` 个 epoch（只算 $\mathcal L_{fine}+\lambda_c\mathcal L_{coarse}$）→ 无梯度遍历求 $T_i$ → **恢复保存的状态**。因此 $T_i$ 是一份被丢弃的本地模型的关系几何，联邦训练的起点仍在所有客户端之间保持一致；$T_i$ 属于隐私侧资产，永不上行。
+
+这项约束只在一个客户端内部计算和保留，不能把各客户端类别错误地对齐。
 
 总损失为：
 

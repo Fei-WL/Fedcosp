@@ -1014,6 +1014,7 @@ class TinyBackbone(torch.nn.Module):
 def check_state_partition():
     print("\n10. shared/private 状态划分（spec §9.2、§9.8）")
     from federated.state_partition import (assert_partition_consistent, load_private_state,
+                                           split_fedcosp_state,
                                            load_shared_state, partition, private_state,
                                            shared_state, state_bytes)
     torch.manual_seed(0)
@@ -1200,8 +1201,11 @@ def check_fedcosp_end_to_end(cfg, root, base_dir, setting, device, workdir):
         "fedcosp": {"fault_prototypes": 3, "prototype_temperature": 0.5,
                     "prototype_init": "orthogonal_seeded", "prototype_init_seed": 0,
                     "residual_budget": 1.0,
+                    "prototype_warmup_rounds": 1, "prototype_update_guard": True,
+                    "prototype_collapse_threshold": 0.999,
+                    "topology_anchor": "warmup_snapshot", "topology_warmup_epochs": 1,
                     "loss_weights": {"fine": 1.0, "coarse": 0.5, "match": 0.2,
-                                     "residual": 0.1, "hierarchy": 0.1, "topology": 0.0}},
+                                     "residual": 0.1, "hierarchy": 0.1, "topology": 0.1}},
         "evaluation": {"patience": 0},
     }
     # 自动挑两个 K_i 不同的客户端（Setting1/Setting2 都能跑）：私有头维度不同，
@@ -1269,6 +1273,148 @@ def check_fedcosp_end_to_end(cfg, root, base_dir, setting, device, workdir):
         record("产物 %s 已写出" % name, os.path.exists(os.path.join(workdir, name)), "")
 
 
+class FakeTrainingSet(torch.utils.data.Dataset):
+    """三类的假数据集：返回 ``(x, local_y, semantic_y)``，与 federated_collate 的期望一致。"""
+
+    def __init__(self, num_classes=3, samples=12):
+        self.labels = [index % num_classes for index in range(samples)]
+        self.class_names = ["Normal", "Inner", "Outer"][:num_classes]
+
+    def __len__(self):
+        return len(self.labels)
+
+    def __getitem__(self, index):
+        label = self.labels[index]
+        return (torch.randn(4, 1), torch.tensor([label], dtype=torch.int64),
+                torch.tensor([0 if label == 0 else 1], dtype=torch.int64))
+
+
+def check_topology():
+    print("\n15. M3 本地拓扑保持（T_i 锚点 + L_topo）")
+
+    class _Loader(object):
+        """三个类、若干批；第 4 类缺失。"""
+
+        def __init__(self, num_classes=4, present=(0, 1, 2), batches=3):
+            self.batches = []
+            for _ in range(batches):
+                labels = torch.tensor([[c] for c in present])
+                self.batches.append((torch.zeros(len(present), 4, 1), labels, labels,
+                                     torch.ones(len(present), 4, dtype=torch.bool)))
+
+        def __iter__(self):
+            return iter(self.batches)
+
+    from models.fedcosp_modules import fedcosp_loss, topology_anchor_from_loader
+
+    def embed_fn(batch):
+        labels = batch[1].reshape(-1).long()
+        shared = torch.eye(4)[labels]                  # 三个类互相正交
+        return shared, 0.3 * torch.ones_like(shared)
+
+    anchor, info = topology_anchor_from_loader(embed_fn, _Loader(), 4)
+    record("锚点形状固定为 [K_i, K_i]", tuple(anchor.shape) == (4, 4), str(tuple(anchor.shape)))
+    record("锚点对称且出现类的对角线为 1",
+           bool(torch.allclose(anchor, anchor.t()))
+           and [round(float(v), 6) for v in anchor.diag()] == [1.0, 1.0, 1.0, 0.0],
+           str([round(float(v), 3) for v in anchor.diag()]))
+    record("缺失类的行列填 0 并被记录",
+           bool((anchor[3] == 0).all()) and bool((anchor[:, 3] == 0).all())
+           and info["missing_classes"] == [3], str(info))
+
+    projection = SemanticProjection(["Normal", "Inner", "Outer", "Ball"], 0, client_id="t")
+    bank = PrototypeBank(4, 2, temperature=0.5)
+    bank.update_from_stats([{"normal_sum": torch.eye(4)[0] * 3,
+                             "normal_count": torch.tensor(3.0),
+                             "fault_slot_sum": torch.stack([torch.eye(4)[1] * 2,
+                                                            torch.eye(4)[2] * 2]),
+                             "fault_slot_count": torch.tensor([2.0, 2.0])}])
+    weights = dict((name, 0.0) for name in LOSS_TERMS)
+    weights.update({"fine": 1.0, "topology": 0.1})
+    shared = torch.eye(4)[[0, 1, 2]]
+    outputs = {"shared_embedding": shared,
+               "private_embedding": torch.full((3, 4), 0.3),
+               "coarse_logits": torch.zeros(3, 2, requires_grad=True),
+               "fine_logits": torch.zeros(3, 4, requires_grad=True)}
+    labels = torch.tensor([0, 1, 2])
+    matched = fedcosp_loss(outputs, labels, projection, bank, weights, 1.0,
+                           topology_anchor=anchor)
+    record("当前几何与锚点一致时 L_topo = 0", matched[1]["topology"] == 0.0,
+           "%.2e" % matched[1]["topology"])
+
+    # 用**非对称**扰动：把第 3 类往第 1 类方向拉一半。置换不行——锚点的非对角元全相等，
+    # 置换后 Gram 矩阵不变，测不出差异。
+    moved = torch.eye(4)[[0, 1, 2]]
+    moved[2] = 0.5 * moved[2] + 0.5 * moved[0]
+    changed = fedcosp_loss(dict(outputs, shared_embedding=moved), labels, projection, bank,
+                           weights, 1.0, topology_anchor=anchor)
+    record("关系矩阵改变时 L_topo > 0", changed[1]["topology"] > 0.0,
+           "%.4f" % changed[1]["topology"])
+
+    two = {"shared_embedding": torch.eye(4)[[0, 1]], "private_embedding": torch.zeros(2, 4),
+           "coarse_logits": torch.zeros(2, 2, requires_grad=True),
+           "fine_logits": torch.zeros(2, 4, requires_grad=True)}
+    subset = fedcosp_loss(two, torch.tensor([0, 1]), projection, bank, weights, 1.0,
+                          topology_anchor=anchor)
+    record("缺席类时按出现类取锚点子矩阵（不报形状错误）",
+           math.isfinite(subset[1]["topology"]), "%.4e" % subset[1]["topology"])
+
+    expect_raises("锚点形状不是 [K_i, K_i] 时报错", ValueError,
+                  lambda: fedcosp_loss(outputs, labels, projection, bank, weights, 1.0,
+                                       topology_anchor=torch.eye(3)))
+    expect_raises("topology 权重 > 0 但无锚点时报错", ValueError,
+                  lambda: fedcosp_loss(outputs, labels, projection, bank, weights, 1.0))
+
+    # 客户端侧：warm-up 只产出锚点，不改联邦起点
+    from federated.client_fedcosp import FedCoSPClient
+    from federated.state_partition import split_fedcosp_state
+    torch.manual_seed(0)
+    model = FedCoSPModel(TinyBackbone(8), 8, fine_classes=3, shared_dim=6, private_dim=5)
+    loss_weights = dict((name, 0.0) for name in LOSS_TERMS)
+    loss_weights.update({"fine": 1.0, "topology": 0.1})
+    cfg = {"federated": {"local_epochs": 1, "learning_rate": 0.01, "optimizer": "sgd"},
+           "fedcosp": {"residual_budget": 1.0, "topology_anchor": "warmup_snapshot",
+                       "topology_warmup_epochs": 1, "loss_weights": loss_weights},
+           "seed": 3407}
+    from data_provider.federated_dataset import federated_collate
+    loader = torch.utils.data.DataLoader(FakeTrainingSet(num_classes=3), batch_size=3,
+                                       collate_fn=federated_collate)
+    client = FedCoSPClient("Client1", model,
+                          {"train": loader, "val": loader, "test": loader},
+                          cfg, torch.device("cpu"),
+                          SemanticProjection(["Normal", "Inner", "Outer"], 0, client_id="c"),
+                          bank)
+    before = split_fedcosp_state(client.model)
+    client.ensure_topology_anchor()
+    after = split_fedcosp_state(client.model)
+    record("warm-up 后锚点被生成并记录",
+           client.topology_anchor is not None
+           and tuple(client.topology_anchor.shape) == (3, 3)
+           and client.topology_info["warmup_epochs"] == 1, str(client.topology_info))
+    record("warm-up 不改变联邦起点（共享与私有状态都恢复原样）",
+           all(torch.equal(before[0][key], after[0][key]) for key in before[0])
+           and all(torch.equal(before[1][key], after[1][key]) for key in before[1]), "")
+
+    bad_none = {"federated": {"local_epochs": 1}, "seed": 1,
+                "fedcosp": {"residual_budget": 1.0, "topology_anchor": "none",
+                            "loss_weights": dict(loss_weights)}}
+    expect_raises("topology_anchor=none 但权重 > 0 时构造客户端就报错", ValueError,
+                  lambda: FedCoSPClient("Client1", model,
+                                        {"train": loader, "val": loader, "test": loader},
+                                        bad_none, torch.device("cpu"),
+                                        SemanticProjection(["Normal", "Inner", "Outer"], 0,
+                                                           client_id="c"), bank))
+    bad_ema = {"federated": {"local_epochs": 1}, "seed": 1,
+               "fedcosp": {"residual_budget": 1.0, "topology_anchor": "ema_teacher",
+                           "loss_weights": dict(loss_weights)}}
+    expect_raises("未实现的 EMA teacher 锚点被拒绝", ValueError,
+                  lambda: FedCoSPClient("Client1", model,
+                                        {"train": loader, "val": loader, "test": loader},
+                                        bad_ema, torch.device("cpu"),
+                                        SemanticProjection(["Normal", "Inner", "Outer"], 0,
+                                                           client_id="c"), bank))
+
+
 def main():
     parser = argparse.ArgumentParser(description="FedCoSP 方法模块自检（C1/C2）")
     parser.add_argument("--config", default=os.path.join(ROOT, "configs", "fedcosp",
@@ -1302,6 +1448,7 @@ def main():
     check_fedcosp_model()
     check_fedcosp_loss_module()
     check_fedcosp_config_guards()
+    check_topology()
     fedcosp_dir = tempfile.mkdtemp(prefix=".fedcosp_tmp_", dir=os.path.join(ROOT, "outputs"))
     try:
         check_fedcosp_end_to_end(cfg, args.root, args.base_dir, args.setting, args.device,
