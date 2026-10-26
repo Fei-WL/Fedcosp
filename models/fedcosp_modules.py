@@ -720,7 +720,7 @@ def topology_anchor_from_loader(embed_fn, loader, num_classes, device=None):
     （:func:`fedcosp_loss`）只会取"本批出现的类"构成的子矩阵，所以 0 行不会被用到。
     """
     sums = None
-    counts = torch.zeros(int(num_classes), dtype=torch.float64)
+    counts = None
     with torch.no_grad():
         for batch in loader:
             shared, private = embed_fn(batch)
@@ -734,8 +734,14 @@ def topology_anchor_from_loader(embed_fn, loader, num_classes, device=None):
             if combined.shape[0] != labels.shape[0]:
                 raise ValueError("表征样本数 %d 与标签数 %d 不一致"
                                  % (combined.shape[0], labels.numel()))
+            # 累加缓冲区必须跟随表征所在设备（GPU 上训练时表征在 cuda）
             if sums is None:
-                sums = torch.zeros(int(num_classes), combined.shape[1], dtype=torch.float64)
+                sums = torch.zeros(int(num_classes), combined.shape[1], dtype=torch.float64,
+                                   device=combined.device)
+                counts = torch.zeros(int(num_classes), dtype=torch.float64,
+                                     device=combined.device)
+            if labels.device != combined.device:
+                labels = labels.to(combined.device)
             sums.index_add_(0, labels, combined)
             counts.index_add_(0, labels, torch.ones_like(labels, dtype=torch.float64))
 
@@ -747,7 +753,7 @@ def topology_anchor_from_loader(embed_fn, loader, num_classes, device=None):
     if len(present) < 2:
         raise ValueError("TRAIN 里只有 %d 个类，无法定义类间关系锚点" % len(present))
     means = torch.stack([sums[index] / counts[index] for index in present], dim=0)
-    sub = gram_matrix(means.to(torch.float32))
+    sub = gram_matrix(means.to(torch.float32)).to("cpu")     # 锚点常驻 CPU，用时再上设备
     index_tensor = torch.tensor(present, dtype=torch.long)
     anchor[index_tensor.unsqueeze(1), index_tensor.unsqueeze(0)] = sub
     return anchor, {"present_classes": present,
