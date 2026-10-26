@@ -858,6 +858,26 @@ Client3 0.6083（PU）、Client4 0.8691（SEU-B）、Client5 0.6523（SEU-G）�
 `max_pairwise_cosine`（轮次日志已打印），并通过 $\tau_p$ 选择或 warm-up 让 slot 分开；否则
 "单 fault prototype" 的消融会与 M>1 无法区分。
 
+## FedCoSP 超参数方案（2026-10-26，待确认）
+
+新增 `FEDCOSP_HYPERPARAMETER_PLAN.md` 与 `configs/fedcosp/rotatebearing_fedcosp_setting2_proposed.json`
+（提案态，正式配置里的 TBD 暂不改动）。要点：
+
+- 建议值：$D_s{=}128$、$D_p{=}128$、$M{=}4$、$\tau_p{=}0.1$、$\lambda$ = {fine 1.0, coarse 0.5,
+  match 0.1, residual 0.05, hierarchy 0.1, topology 0}、$\rho{=}1.0$ 起步后按 $\|z_p\|$ 的 P90 校准、
+  rounds/local_epochs = 100/1、`stop_metric=client_macro_roc_auc`、patience 15/min_rounds 20、
+  种子冻结 {3407, 2025, 7777}。
+- **坍塌机理探针（推翻了一个直觉）**：模拟"未训练共享投影"下三类均值两两余弦 0.997–0.999 时，
+  $\tau_p=0.5$ 得到三 slot 各 ~1/3（更新后两两余弦 1.000000）；$\tau_p=0.1$ 全压到一个 slot；
+  $\tau_p=0.02$ 让另两个 slot 变空。**降低 $\tau_p$ 不能制造多样性**，而且固定正交锚点时的
+  $\\mathcal L_{match}$ 也拉不开（三类都判给同一最近锚点）。结论：**原型库是表征的统计量，
+  多原型只有在 $L_{fine}+L_{coarse}$ 已把故障类型分开之后才有意义**，由此提出两条预先声明的规则
+  （`prototype_warmup_rounds=10`、`prototype_update_guard`），并新增 `slot_share` /
+  `assignment_entropy` 诊断作为消融可比性的前提。
+- 消融设计：损失权重的"关闭点"就是 spec §7.1 的消融行（$\lambda_p{=}0$ 即去 M2、$\lambda_h{=}0$
+  即去层级、$\lambda_r{=}0$ 即去残差），所以**搜索与消融是同一批实验**。
+- 预算：筛选 50 轮 × ~22 配置 + 确认 100 轮 × 3 seed + 消融，约 **85 GPU 小时**（4 卡约 22 h）。
+
 ## 记录规则
 
 - 迁移记录必须给出来源提交、来源相对路径、目标相对路径和文件校验值。
