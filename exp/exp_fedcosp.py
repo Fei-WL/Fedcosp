@@ -177,11 +177,7 @@ def main(argv=None):  # pragma: no cover - 入口只做参数解析与转发
         if "=" not in item:
             raise SystemExit("--set 需要 KEY=VALUE 形式，收到 %r" % item)
         key, value = item.split("=", 1)
-        section, _, field = key.strip().partition(".")
-        if not field:
-            cfg[section] = value
-            continue
-        overrides.setdefault(section, {})[field] = _parse_scalar(value)
+        _apply_override(overrides, key.strip(), _parse_scalar(value))
     if args.algorithm:
         overrides.setdefault("federated", {})["algorithm"] = args.algorithm
     if args.rounds is not None:
@@ -206,6 +202,24 @@ def main(argv=None):  # pragma: no cover - 入口只做参数解析与转发
              else "", summary["best"]["round"]))
     print("产物 : %s" % os.path.abspath(args.output_dir or cfg.get("output_dir", "outputs")))
     return 0
+
+
+def _apply_override(overrides, key, value):
+    """把点号路径写进 overrides：``fedcosp.loss_weights.match=0.2`` 之类可以嵌套任意层。
+
+    层层创建字典，末层赋值。这样单个损失权重可以在命令行上单独改，不必复制整份配置。
+    """
+    parts = [chunk for chunk in str(key).split(".") if chunk]
+    if len(parts) < 2:
+        raise SystemExit("--set 的键至少要有一层分组（例如 federated.rounds），收到 %r" % key)
+    node = overrides
+    for chunk in parts[:-1]:
+        current = node.get(chunk)
+        if not isinstance(current, dict):
+            current = {}
+            node[chunk] = current
+        node = current
+    node[parts[-1]] = value
 
 
 def _parse_scalar(text):
