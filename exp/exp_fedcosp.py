@@ -45,7 +45,10 @@ def build_fedcosp_experiment(cfg, root=None, base_dir=None, setting=None, device
     cfg = copy.deepcopy(cfg)
     if overrides:
         for section, values in overrides.items():
-            cfg.setdefault(section, {}).update(values)
+            target = cfg.setdefault(section, {})
+            if not isinstance(target, dict):
+                raise ValueError("配置段 %r 不是字典，无法用 --set 覆盖" % section)
+            _deep_update(target, values)
 
     setting_dir = resolve_setting_dir(cfg, root=root, base_dir=base_dir, setting=setting)
     loaders = build_client_loaders(cfg, root=root, base_dir=base_dir, setting=setting,
@@ -202,6 +205,15 @@ def main(argv=None):  # pragma: no cover - 入口只做参数解析与转发
              else "", summary["best"]["round"]))
     print("产物 : %s" % os.path.abspath(args.output_dir or cfg.get("output_dir", "outputs")))
     return 0
+
+
+def _deep_update(target, values):
+    """递归合并覆盖值：``--set fedcosp.loss_weights.residual=0`` 只改一个键，不整段替换。"""
+    for key, value in values.items():
+        if isinstance(value, dict) and isinstance(target.get(key), dict):
+            _deep_update(target[key], value)
+        else:
+            target[key] = value
 
 
 def _apply_override(overrides, key, value):
