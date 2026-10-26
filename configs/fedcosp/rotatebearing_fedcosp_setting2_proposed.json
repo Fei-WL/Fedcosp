@@ -74,5 +74,5 @@
   },
   "output_dir": "outputs/setting2_fedcosp_moment",
   "seed": 3407,
-  "_seeds_preregistered": [3407, 2025, 7777]
+  "_seeds_note": "本轮只跑单个种子 3407（用户 2026-10-26 决定）。多种子均值±标准差留到结论确认后补跑，正式表需注明是单种子结果。"
 }
