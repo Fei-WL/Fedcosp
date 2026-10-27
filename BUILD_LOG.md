@@ -930,8 +930,22 @@ Client3 0.6083（PU）、Client4 0.8691（SEU-B）、Client5 0.6523（SEU-G）�
 逐客户端看，方法项主要在 PU（Client10 +0.077、Client9 +0.022）与 SEU-G（Client13 +0.036）
 上受益，在 Client7（−0.039）、Client4（−0.017）上受损。
 
-## 记录规则
+## C 阶段确认启动（2026-10-27）
 
+`scripts/fedcosp/01_confirm_setting2.sh` 于 09:47 启动三个 100 轮 run（架构完全相同，只差聚合与辅助损失）：
+
+| run | 聚合 | 辅助损失 | 回答的问题 |
+| --- | --- | --- | --- |
+| `f0a_prime` | `local_only` | 全 0 | 同架构不聚合 = 容量参照 |
+| `f0b_fed` | `fedavg` | 全 0 | 只共享投影（FedRep 风格） |
+| `base_fed` | `fedavg` | 完整 FedCoSP | 方法模块效应 |
+
+与已有的 F0a（单线性头、本地训练、100 轮，TEST 0.7302）构成四段归因链：
+F0a →(容量)→ f0a_prime →(共享)→ f0b_fed →(方法模块)→ base_fed。
+`f0a_prime`/`f0b_fed` 设 `topology_anchor=none` 以跳过无意义的 3 epoch warm-up（λ_topo=0 时锚点不进损失）。
+预计 100 轮 × 14 客户端约 5 h，14:30 前后结束。
+
+## 记录规则
 - 迁移记录必须给出来源提交、来源相对路径、目标相对路径和文件校验值。
 - 数据读取记录必须说明使用的 setting、客户端数、标签映射版本和只读确认。
 - 联邦训练记录必须给出配置文件、完整数据范围、模型、随机种子和 checkpoint 位置。

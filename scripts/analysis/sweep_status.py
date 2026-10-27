@@ -17,8 +17,9 @@ import sys
 from datetime import datetime
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SUBDIR = "sweep"
 LOG_DIR = os.path.join(ROOT, "outputs", "logs", "fedcosp_sweep")
-OUT_DIR = os.path.join(ROOT, "outputs", "sweep")
+OUT_DIR = os.path.join(ROOT, "outputs", SUBDIR)
 
 ROUND_RE = re.compile(r"\[round (\d+)\]")
 
@@ -34,11 +35,15 @@ def read_summary(path):
 def main():
     parser = argparse.ArgumentParser(description="S 阶段筛选进度")
     parser.add_argument("--tail", type=int, default=0, help="每个 run 额外打印的日志行数")
+    parser.add_argument("--dir", default="sweep", help="outputs 下的子目录（sweep / confirm）")
     args = parser.parse_args()
 
+    global LOG_DIR, OUT_DIR
+    LOG_DIR = os.path.join(ROOT, "outputs", "logs", "fedcosp_" + args.dir)
+    OUT_DIR = os.path.join(ROOT, "outputs", args.dir)
     logs = sorted(glob.glob(os.path.join(LOG_DIR, "*.log")))
     runs = [path for path in logs if os.path.basename(path) not in
-            ("batch1_driver.log", "chain_driver.log")]
+            ("batch1_driver.log", "chain_driver.log", "driver.log")]
     print("时间：%s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     print("")
     print("%-14s %8s %10s %10s  %s" % ("run", "轮数", "train_loss", "VAL_f1", "状态"))
