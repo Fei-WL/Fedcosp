@@ -1,0 +1,159 @@
+========================================================================
+FedCoSP：算法 fedavg，轮次上限 50，参与率 1.00，客户端 14 个
+共享参数 98690 个（['coarse_head.bias', 'coarse_head.weight', 'shared_projection.bias', 'shared_projection.weight']），私有参数 132356 个（逐客户端保留）
+选择指标 client_macro_f1，不早停
+[round 0] 参与者 14/14  训练样本 35760  train_loss 2.4251  client_macro_f1 0.3432  <- best
+           各客户端 VAL fine macro-F1: Client1=0.3496, Client10=0.1938, Client11=0.4206, Client12=0.3242, Client13=0.2666, Client14=0.3645, Client2=0.4135, Client3=0.4112, Client4=0.4864, Client5=0.3181, Client6=0.3927, Client7=0.3928, Client8=0.3822, Client9=0.0883
+           原型库：已初始化 slot 4  本轮跳过（warmup）  最大两两余弦 0.0000  slot_share n/a
+           拓扑锚点（本地 warm-up 3 epoch，仅 TRAIN）：Client1 K=4 缺失类=[], Client10 K=5 缺失类=[], Client11 K=5 缺失类=[], Client12 K=5 缺失类=[], Client13 K=5 缺失类=[], Client14 K=5 缺失类=[], Client2 K=4 缺失类=[], Client3 K=4 缺失类=[], Client4 K=4 缺失类=[], Client5 K=4 缺失类=[], Client6 K=4 缺失类=[], Client7 K=4 缺失类=[], Client8 K=4 缺失类=[], Client9 K=5 缺失类=[]
+[round 1] 参与者 14/14  训练样本 35760  train_loss 1.7911  client_macro_f1 0.3792  <- best
+           各客户端 VAL fine macro-F1: Client1=0.4949, Client10=0.1848, Client11=0.3620, Client12=0.5228, Client13=0.2614, Client14=0.3595, Client2=0.4820, Client3=0.4667, Client4=0.4391, Client5=0.4025, Client6=0.3995, Client7=0.3941, Client8=0.3713, Client9=0.1687
+           原型库：已初始化 slot 4  本轮跳过（warmup）  最大两两余弦 0.0000  slot_share n/a
+[round 2] 参与者 14/14  训练样本 35760  train_loss 1.5968  client_macro_f1 0.3741
+           各客户端 VAL fine macro-F1: Client1=0.4091, Client10=0.2349, Client11=0.3816, Client12=0.5457, Client13=0.2486, Client14=0.2843, Client2=0.5120, Client3=0.4667, Client4=0.4399, Client5=0.3948, Client6=0.3995, Client7=0.3803, Client8=0.3628, Client9=0.1781
+           原型库：已初始化 slot 4  本轮跳过（warmup）  最大两两余弦 0.0000  slot_share n/a
+[round 3] 参与者 14/14  训练样本 35760  train_loss 1.4762  client_macro_f1 0.3985  <- best
+           各客户端 VAL fine macro-F1: Client1=0.4388, Client10=0.3147, Client11=0.5019, Client12=0.5238, Client13=0.2689, Client14=0.2827, Client2=0.5325, Client3=0.4942, Client4=0.4550, Client5=0.3910, Client6=0.3954, Client7=0.3777, Client8=0.3761, Client9=0.2265
+           原型库：已初始化 slot 4  本轮跳过（warmup）  最大两两余弦 0.0000  slot_share n/a
+[round 4] 参与者 14/14  训练样本 35760  train_loss 1.3741  client_macro_f1 0.4340  <- best
+           各客户端 VAL fine macro-F1: Client1=0.5167, Client10=0.3418, Client11=0.6246, Client12=0.5397, Client13=0.3654, Client14=0.2671, Client2=0.5653, Client3=0.5222, Client4=0.5056, Client5=0.3910, Client6=0.3954, Client7=0.3773, Client8=0.3786, Client9=0.2859
+           原型库：已初始化 slot 4  本轮跳过（warmup）  最大两两余弦 0.0000  slot_share n/a
+[round 5] 参与者 14/14  训练样本 35760  train_loss 1.2970  client_macro_f1 0.4605  <- best
+           各客户端 VAL fine macro-F1: Client1=0.5280, Client10=0.3570, Client11=0.6565, Client12=0.6408, Client13=0.4153, Client14=0.3176, Client2=0.5825, Client3=0.5704, Client4=0.5317, Client5=0.3929, Client6=0.3968, Client7=0.3858, Client8=0.3919, Client9=0.2793
+           原型库：已初始化 slot 4  本轮跳过（warmup）  最大两两余弦 0.0000  slot_share n/a
+[round 6] 参与者 14/14  训练样本 35760  train_loss 1.2316  client_macro_f1 0.4833  <- best
+           各客户端 VAL fine macro-F1: Client1=0.5582, Client10=0.3589, Client11=0.7184, Client12=0.6735, Client13=0.4384, Client14=0.3897, Client2=0.5871, Client3=0.5848, Client4=0.5813, Client5=0.3993, Client6=0.4022, Client7=0.3893, Client8=0.4002, Client9=0.2850
+           原型库：已初始化 slot 4  本轮跳过（warmup）  最大两两余弦 0.0000  slot_share n/a
+[round 7] 参与者 14/14  训练样本 35760  train_loss 1.1837  client_macro_f1 0.5120  <- best
+           各客户端 VAL fine macro-F1: Client1=0.5709, Client10=0.3618, Client11=0.7236, Client12=0.7272, Client13=0.4350, Client14=0.4046, Client2=0.5888, Client3=0.5905, Client4=0.6015, Client5=0.4413, Client6=0.5211, Client7=0.4810, Client8=0.4031, Client9=0.3180
+           原型库：已初始化 slot 4  本轮跳过（warmup）  最大两两余弦 0.0000  slot_share n/a
+[round 8] 参与者 14/14  训练样本 35760  train_loss 1.1463  client_macro_f1 0.5438  <- best
+           各客户端 VAL fine macro-F1: Client1=0.5790, Client10=0.3734, Client11=0.7188, Client12=0.7663, Client13=0.4681, Client14=0.4196, Client2=0.6218, Client3=0.5900, Client4=0.6149, Client5=0.5461, Client6=0.5740, Client7=0.4912, Client8=0.4472, Client9=0.4026
+           原型库：已初始化 slot 4  本轮跳过（warmup）  最大两两余弦 0.0000  slot_share n/a
+[round 9] 参与者 14/14  训练样本 35760  train_loss 1.1096  client_macro_f1 0.5717  <- best
+           各客户端 VAL fine macro-F1: Client1=0.5790, Client10=0.3559, Client11=0.7812, Client12=0.7883, Client13=0.5000, Client14=0.4257, Client2=0.6819, Client3=0.5897, Client4=0.6256, Client5=0.5444, Client6=0.5919, Client7=0.5581, Client8=0.5531, Client9=0.4296
+           原型库：已初始化 slot 4  本轮跳过（warmup）  最大两两余弦 0.0000  slot_share n/a
+[round 10] 参与者 14/14  训练样本 35760  train_loss 1.0783  client_macro_f1 0.5893  <- best
+           各客户端 VAL fine macro-F1: Client1=0.5829, Client10=0.3517, Client11=0.7854, Client12=0.7785, Client13=0.5420, Client14=0.4443, Client2=0.7113, Client3=0.6035, Client4=0.6512, Client5=0.5778, Client6=0.5955, Client7=0.5828, Client8=0.5821, Client9=0.4608
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.0000  slot_share n/a
+[round 11] 参与者 14/14  训练样本 35760  train_loss 1.0499  client_macro_f1 0.6015  <- best
+           各客户端 VAL fine macro-F1: Client1=0.6527, Client10=0.3688, Client11=0.7879, Client12=0.7983, Client13=0.5085, Client14=0.4461, Client2=0.6865, Client3=0.6398, Client4=0.6702, Client5=0.5878, Client6=0.6015, Client7=0.5785, Client8=0.5928, Client9=0.5016
+           原型库：已初始化 slot 4  非空 slot [0, 1, 2, 3]  最大两两余弦 0.9990  slot_share 0.398
+[round 12] 参与者 14/14  训练样本 35760  train_loss 1.0540  client_macro_f1 0.6208  <- best
+           各客户端 VAL fine macro-F1: Client1=0.6475, Client10=0.3759, Client11=0.7978, Client12=0.8106, Client13=0.5373, Client14=0.4740, Client2=0.7179, Client3=0.6536, Client4=0.7118, Client5=0.5969, Client6=0.6121, Client7=0.5927, Client8=0.6553, Client9=0.5074
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 13] 参与者 14/14  训练样本 35760  train_loss 1.0252  client_macro_f1 0.6339  <- best
+           各客户端 VAL fine macro-F1: Client1=0.6448, Client10=0.4267, Client11=0.8210, Client12=0.8309, Client13=0.4928, Client14=0.4766, Client2=0.7337, Client3=0.6591, Client4=0.7479, Client5=0.6096, Client6=0.6258, Client7=0.5940, Client8=0.6542, Client9=0.5575
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 14] 参与者 14/14  训练样本 35760  train_loss 1.0026  client_macro_f1 0.6471  <- best
+           各客户端 VAL fine macro-F1: Client1=0.6907, Client10=0.4156, Client11=0.8249, Client12=0.8414, Client13=0.5285, Client14=0.4868, Client2=0.7336, Client3=0.6937, Client4=0.7574, Client5=0.6204, Client6=0.6437, Client7=0.5956, Client8=0.7006, Client9=0.5262
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 15] 参与者 14/14  训练样本 35760  train_loss 0.9804  client_macro_f1 0.6593  <- best
+           各客户端 VAL fine macro-F1: Client1=0.7011, Client10=0.4232, Client11=0.8300, Client12=0.8551, Client13=0.5346, Client14=0.4871, Client2=0.7441, Client3=0.7616, Client4=0.7762, Client5=0.6204, Client6=0.6563, Client7=0.5984, Client8=0.6865, Client9=0.5565
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 16] 参与者 14/14  训练样本 35760  train_loss 0.9625  client_macro_f1 0.6724  <- best
+           各客户端 VAL fine macro-F1: Client1=0.7139, Client10=0.4442, Client11=0.8310, Client12=0.8725, Client13=0.5524, Client14=0.4726, Client2=0.7555, Client3=0.7958, Client4=0.7851, Client5=0.6266, Client6=0.6576, Client7=0.6066, Client8=0.7328, Client9=0.5675
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 17] 参与者 14/14  训练样本 35760  train_loss 0.9422  client_macro_f1 0.6842  <- best
+           各客户端 VAL fine macro-F1: Client1=0.7304, Client10=0.4528, Client11=0.8346, Client12=0.8680, Client13=0.5841, Client14=0.5103, Client2=0.7592, Client3=0.7482, Client4=0.8238, Client5=0.6367, Client6=0.6909, Client7=0.6144, Client8=0.7704, Client9=0.5552
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 18] 参与者 14/14  训练样本 35760  train_loss 0.9259  client_macro_f1 0.6977  <- best
+           各客户端 VAL fine macro-F1: Client1=0.7383, Client10=0.4791, Client11=0.8397, Client12=0.8704, Client13=0.6094, Client14=0.5248, Client2=0.7726, Client3=0.7795, Client4=0.8245, Client5=0.6456, Client6=0.6935, Client7=0.6246, Client8=0.7917, Client9=0.5735
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 19] 参与者 14/14  训练样本 35760  train_loss 0.9094  client_macro_f1 0.7048  <- best
+           各客户端 VAL fine macro-F1: Client1=0.7464, Client10=0.4729, Client11=0.8519, Client12=0.8784, Client13=0.6062, Client14=0.5004, Client2=0.7776, Client3=0.7859, Client4=0.8299, Client5=0.6507, Client6=0.7424, Client7=0.6701, Client8=0.7706, Client9=0.5835
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 20] 参与者 14/14  训练样本 35760  train_loss 0.8940  client_macro_f1 0.7136  <- best
+           各客户端 VAL fine macro-F1: Client1=0.7586, Client10=0.4839, Client11=0.8317, Client12=0.8843, Client13=0.6346, Client14=0.5230, Client2=0.7809, Client3=0.7627, Client4=0.8415, Client5=0.6576, Client6=0.7513, Client7=0.6900, Client8=0.8281, Client9=0.5619
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 21] 参与者 14/14  训练样本 35760  train_loss 0.8786  client_macro_f1 0.7237  <- best
+           各客户端 VAL fine macro-F1: Client1=0.7575, Client10=0.5010, Client11=0.8528, Client12=0.8872, Client13=0.6213, Client14=0.5262, Client2=0.7860, Client3=0.7989, Client4=0.8514, Client5=0.6670, Client6=0.8005, Client7=0.6978, Client8=0.8153, Client9=0.5694
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 22] 参与者 14/14  训练样本 35760  train_loss 0.8632  client_macro_f1 0.7262  <- best
+           各客户端 VAL fine macro-F1: Client1=0.7764, Client10=0.5140, Client11=0.8635, Client12=0.8964, Client13=0.6338, Client14=0.5151, Client2=0.7932, Client3=0.8215, Client4=0.8593, Client5=0.6691, Client6=0.7555, Client7=0.7063, Client8=0.7977, Client9=0.5653
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 23] 参与者 14/14  训练样本 35760  train_loss 0.8482  client_macro_f1 0.7353  <- best
+           各客户端 VAL fine macro-F1: Client1=0.7897, Client10=0.5103, Client11=0.8613, Client12=0.8919, Client13=0.6491, Client14=0.5125, Client2=0.7956, Client3=0.8281, Client4=0.8652, Client5=0.6732, Client6=0.7815, Client7=0.7084, Client8=0.8380, Client9=0.5897
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 24] 参与者 14/14  训练样本 35760  train_loss 0.8358  client_macro_f1 0.7398  <- best
+           各客户端 VAL fine macro-F1: Client1=0.7933, Client10=0.5462, Client11=0.8653, Client12=0.8968, Client13=0.6227, Client14=0.5110, Client2=0.7815, Client3=0.8423, Client4=0.8816, Client5=0.6781, Client6=0.7926, Client7=0.7182, Client8=0.8241, Client9=0.6032
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 25] 参与者 14/14  训练样本 35760  train_loss 0.8228  client_macro_f1 0.7451  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8064, Client10=0.5322, Client11=0.8561, Client12=0.8960, Client13=0.6602, Client14=0.4969, Client2=0.8157, Client3=0.8253, Client4=0.8910, Client5=0.6793, Client6=0.8144, Client7=0.7124, Client8=0.8455, Client9=0.6005
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 26] 参与者 14/14  训练样本 35760  train_loss 0.8099  client_macro_f1 0.7451  <- best
+           各客户端 VAL fine macro-F1: Client1=0.7894, Client10=0.5471, Client11=0.8646, Client12=0.8837, Client13=0.6382, Client14=0.5183, Client2=0.8167, Client3=0.8525, Client4=0.8941, Client5=0.6886, Client6=0.7892, Client7=0.7159, Client8=0.8329, Client9=0.6008
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 27] 参与者 14/14  训练样本 35760  train_loss 0.7970  client_macro_f1 0.7577  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8087, Client10=0.5543, Client11=0.8684, Client12=0.8952, Client13=0.6735, Client14=0.5264, Client2=0.8193, Client3=0.8524, Client4=0.8940, Client5=0.7072, Client6=0.8261, Client7=0.7166, Client8=0.8585, Client9=0.6068
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 28] 参与者 14/14  训练样本 35760  train_loss 0.7855  client_macro_f1 0.7578  <- best
+           各客户端 VAL fine macro-F1: Client1=0.7952, Client10=0.5541, Client11=0.8688, Client12=0.8922, Client13=0.6513, Client14=0.5635, Client2=0.8212, Client3=0.8484, Client4=0.8988, Client5=0.6781, Client6=0.8444, Client7=0.7220, Client8=0.8651, Client9=0.6066
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 29] 参与者 14/14  训练样本 35760  train_loss 0.7727  client_macro_f1 0.7715  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8223, Client10=0.5407, Client11=0.8762, Client12=0.8988, Client13=0.6897, Client14=0.5800, Client2=0.8268, Client3=0.8933, Client4=0.9088, Client5=0.7363, Client6=0.8383, Client7=0.7254, Client8=0.8601, Client9=0.6048
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 30] 参与者 14/14  训练样本 35760  train_loss 0.7617  client_macro_f1 0.7786  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8350, Client10=0.5606, Client11=0.8812, Client12=0.8974, Client13=0.6863, Client14=0.5664, Client2=0.8281, Client3=0.9030, Client4=0.9198, Client5=0.7407, Client6=0.8432, Client7=0.7450, Client8=0.8760, Client9=0.6172
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 31] 参与者 14/14  训练样本 35760  train_loss 0.7512  client_macro_f1 0.7814  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8529, Client10=0.5653, Client11=0.8839, Client12=0.9046, Client13=0.6845, Client14=0.5515, Client2=0.8472, Client3=0.9057, Client4=0.9205, Client5=0.7288, Client6=0.8432, Client7=0.7392, Client8=0.8943, Client9=0.6184
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 32] 参与者 14/14  训练样本 35760  train_loss 0.7407  client_macro_f1 0.7873  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8679, Client10=0.5651, Client11=0.8774, Client12=0.9017, Client13=0.6772, Client14=0.5847, Client2=0.8324, Client3=0.8941, Client4=0.9248, Client5=0.7606, Client6=0.8632, Client7=0.7517, Client8=0.9012, Client9=0.6196
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 33] 参与者 14/14  训练样本 35760  train_loss 0.7305  client_macro_f1 0.7917  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8314, Client10=0.5701, Client11=0.8965, Client12=0.9017, Client13=0.6983, Client14=0.5754, Client2=0.8505, Client3=0.8925, Client4=0.8933, Client5=0.7973, Client6=0.8603, Client7=0.7604, Client8=0.9326, Client9=0.6236
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 34] 参与者 14/14  训练样本 35760  train_loss 0.7213  client_macro_f1 0.7966  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8628, Client10=0.5633, Client11=0.8954, Client12=0.9015, Client13=0.6842, Client14=0.5814, Client2=0.8691, Client3=0.8942, Client4=0.9239, Client5=0.7921, Client6=0.8683, Client7=0.7673, Client8=0.9305, Client9=0.6179
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 35] 参与者 14/14  训练样本 35760  train_loss 0.7128  client_macro_f1 0.7972  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8660, Client10=0.5602, Client11=0.9032, Client12=0.9016, Client13=0.7251, Client14=0.5591, Client2=0.8527, Client3=0.9060, Client4=0.9155, Client5=0.7514, Client6=0.8989, Client7=0.7716, Client8=0.9243, Client9=0.6251
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 36] 参与者 14/14  训练样本 35760  train_loss 0.7017  client_macro_f1 0.8020  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8825, Client10=0.5751, Client11=0.9003, Client12=0.9039, Client13=0.6991, Client14=0.5298, Client2=0.8684, Client3=0.9115, Client4=0.9168, Client5=0.8197, Client6=0.8851, Client7=0.7773, Client8=0.9317, Client9=0.6269
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 37] 参与者 14/14  训练样本 35760  train_loss 0.6945  client_macro_f1 0.8026  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8741, Client10=0.5616, Client11=0.9058, Client12=0.9062, Client13=0.6960, Client14=0.5655, Client2=0.8517, Client3=0.9128, Client4=0.9250, Client5=0.8185, Client6=0.8834, Client7=0.7835, Client8=0.9269, Client9=0.6250
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 38] 参与者 14/14  训练样本 35760  train_loss 0.6856  client_macro_f1 0.8130  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8800, Client10=0.5937, Client11=0.9106, Client12=0.9089, Client13=0.7250, Client14=0.5910, Client2=0.8612, Client3=0.9249, Client4=0.9250, Client5=0.8290, Client6=0.8925, Client7=0.7829, Client8=0.9348, Client9=0.6223
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 39] 参与者 14/14  训练样本 35760  train_loss 0.6763  client_macro_f1 0.8114
+           各客户端 VAL fine macro-F1: Client1=0.8793, Client10=0.5817, Client11=0.9118, Client12=0.9077, Client13=0.7071, Client14=0.5643, Client2=0.8878, Client3=0.9179, Client4=0.9228, Client5=0.8360, Client6=0.9038, Client7=0.7856, Client8=0.9255, Client9=0.6286
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 40] 参与者 14/14  训练样本 35760  train_loss 0.6673  client_macro_f1 0.8161  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8820, Client10=0.5735, Client11=0.9145, Client12=0.9032, Client13=0.7045, Client14=0.5967, Client2=0.8829, Client3=0.9134, Client4=0.9328, Client5=0.8522, Client6=0.8941, Client7=0.7981, Client8=0.9342, Client9=0.6436
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 41] 参与者 14/14  训练样本 35760  train_loss 0.6599  client_macro_f1 0.8148
+           各客户端 VAL fine macro-F1: Client1=0.8795, Client10=0.5814, Client11=0.9157, Client12=0.9088, Client13=0.7338, Client14=0.5809, Client2=0.8853, Client3=0.9068, Client4=0.9279, Client5=0.8123, Client6=0.8974, Client7=0.8046, Client8=0.9381, Client9=0.6343
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 42] 参与者 14/14  训练样本 35760  train_loss 0.6512  client_macro_f1 0.8210  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8811, Client10=0.5676, Client11=0.9268, Client12=0.9122, Client13=0.7312, Client14=0.5890, Client2=0.8960, Client3=0.9100, Client4=0.9356, Client5=0.8558, Client6=0.9122, Client7=0.7923, Client8=0.9439, Client9=0.6399
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 43] 参与者 14/14  训练样本 35760  train_loss 0.6448  client_macro_f1 0.8241  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8775, Client10=0.5668, Client11=0.9195, Client12=0.9194, Client13=0.7372, Client14=0.5957, Client2=0.9041, Client3=0.9160, Client4=0.9327, Client5=0.8582, Client6=0.9163, Client7=0.8056, Client8=0.9365, Client9=0.6523
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 44] 参与者 14/14  训练样本 35760  train_loss 0.6359  client_macro_f1 0.8243  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8832, Client10=0.5657, Client11=0.9269, Client12=0.9104, Client13=0.7158, Client14=0.5774, Client2=0.9024, Client3=0.9173, Client4=0.9377, Client5=0.8606, Client6=0.9143, Client7=0.8379, Client8=0.9396, Client9=0.6516
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 45] 参与者 14/14  训练样本 35760  train_loss 0.6287  client_macro_f1 0.8275  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8876, Client10=0.5797, Client11=0.9294, Client12=0.9172, Client13=0.7147, Client14=0.6196, Client2=0.9018, Client3=0.9105, Client4=0.9352, Client5=0.8443, Client6=0.9163, Client7=0.8421, Client8=0.9404, Client9=0.6455
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 46] 参与者 14/14  训练样本 35760  train_loss 0.6219  client_macro_f1 0.8285  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8927, Client10=0.5758, Client11=0.9282, Client12=0.9199, Client13=0.7439, Client14=0.6236, Client2=0.9075, Client3=0.9178, Client4=0.9250, Client5=0.8478, Client6=0.9204, Client7=0.8130, Client8=0.9412, Client9=0.6426
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 47] 参与者 14/14  训练样本 35760  train_loss 0.6151  client_macro_f1 0.8277
+           各客户端 VAL fine macro-F1: Client1=0.8898, Client10=0.5760, Client11=0.9319, Client12=0.9151, Client13=0.7465, Client14=0.5871, Client2=0.9083, Client3=0.9223, Client4=0.9267, Client5=0.8425, Client6=0.9143, Client7=0.8293, Client8=0.9457, Client9=0.6526
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 48] 参与者 14/14  训练样本 35760  train_loss 0.6088  client_macro_f1 0.8296  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8886, Client10=0.5780, Client11=0.9329, Client12=0.9138, Client13=0.7395, Client14=0.5772, Client2=0.9181, Client3=0.9191, Client4=0.9367, Client5=0.8391, Client6=0.9224, Client7=0.8497, Client8=0.9478, Client9=0.6522
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[round 49] 参与者 14/14  训练样本 35760  train_loss 0.6008  client_macro_f1 0.8349  <- best
+           各客户端 VAL fine macro-F1: Client1=0.8870, Client10=0.5749, Client11=0.9343, Client12=0.9229, Client13=0.7369, Client14=0.5978, Client2=0.9188, Client3=0.9182, Client4=0.9322, Client5=0.8724, Client6=0.9289, Client7=0.8657, Client8=0.9407, Client9=0.6576
+           原型库：已初始化 slot 4  本轮跳过（collapse_guard）  最大两两余弦 0.9990  slot_share 0.398
+[final] 用第 49 轮的最佳状态评估 TEST：fine client_macro_f1 0.8349，coarse macro-F1 0.7974
+产物目录        : /home/fwl/Project/fedcosp/outputs/sweep/res02
+最佳 checkpoint : /home/fwl/Project/fedcosp/outputs/sweep/res02/best.pt
+总耗时          : 9678.81s

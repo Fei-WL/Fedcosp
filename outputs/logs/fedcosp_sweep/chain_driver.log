@@ -1,0 +1,46 @@
+[14:48:54] 等待在跑的 run 结束…
+[17:25:06] 已空闲（等待 9360s）
+[17:25:06] ======== 批次 2 开始 ========
+0, 1 MiB
+1, 1 MiB
+2, 1 MiB
+3, 1 MiB
+[17:25:06] 启动 m2  gpu=0  pid=3955146
+[17:25:06] 启动 m6  gpu=1  pid=3955149
+[17:25:06] 启动 tau005  gpu=2  pid=3955153
+[17:25:06] 启动 tau02  gpu=3  pid=3955155
+[20:08:08] ======== 批次 2 结束 ========
+Traceback (most recent call last):
+  File "<stdin>", line 13, in <module>
+KeyError: 'metric'
+[20:08:08] ======== 批次 3 开始 ========
+0, 1 MiB
+1, 1 MiB
+2, 1 MiB
+3, 1 MiB
+[20:08:08] 启动 coarse1  gpu=0  pid=2369888
+[20:08:08] 启动 match05  gpu=1  pid=2369892
+[20:08:08] 启动 hier05  gpu=2  pid=2369897
+[20:08:08] 启动 res02  gpu=3  pid=2369902
+[22:51:24] ======== 批次 3 结束 ========
+Traceback (most recent call last):
+  File "<stdin>", line 13, in <module>
+KeyError: 'metric'
+[22:51:24] ======== 批次 4 开始 ========
+0, 1 MiB
+1, 1 MiB
+2, 1 MiB
+3, 1 MiB
+[22:51:24] 启动 shared256  gpu=0  pid=285322
+[22:51:24] 启动 no_hierarchy  gpu=1  pid=285324
+[22:51:24] 启动 no_topology  gpu=2  pid=285326
+[22:51:24] 启动 warmup0  gpu=3  pid=285329
+[01:34:16] ======== 批次 4 结束 ========
+Traceback (most recent call last):
+  File "<stdin>", line 13, in <module>
+KeyError: 'metric'
+[01:34:16] 全部批次完成（start=2）
+[01:34:16] ======== 累计汇总 ========
+Traceback (most recent call last):
+  File "<stdin>", line 13, in <module>
+KeyError: 'metric'

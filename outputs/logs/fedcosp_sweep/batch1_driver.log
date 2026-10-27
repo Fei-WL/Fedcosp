@@ -1,0 +1,9 @@
+[14:44:05] 启动 base  gpu=0  pid=3943304
+[14:44:05] 启动 f0b_none  gpu=1  pid=3943306
+[14:44:05] 启动 no_match  gpu=2  pid=3943308
+[14:44:05] 启动 no_residual  gpu=3  pid=3943310
+[17:24:46] 批次 1 全部结束
+run              best_VAL    TEST_F1   rounds
+Traceback (most recent call last):
+  File "<stdin>", line 16, in <module>
+KeyError: 'metric'
