@@ -945,8 +945,65 @@ F0a →(容量)→ f0a_prime →(共享)→ f0b_fed →(方法模块)→ base_fe
 `f0a_prime`/`f0b_fed` 设 `topology_anchor=none` 以跳过无意义的 3 epoch warm-up（λ_topo=0 时锚点不进损失）。
 预计 100 轮 × 14 客户端约 5 h，14:30 前后结束。
 
-## 记录规则
-- 迁移记录必须给出来源提交、来源相对路径、目标相对路径和文件校验值。
+## S 阶段结果与 C 阶段代码诊断复核（2026-10-27）
+
+本节复核 `SWEEP_RESULTS_20261026.md`、16 个 `outputs/sweep/*/summary.json`、服务器上的逐轮 `rounds.json`，并只读检查 C 阶段正在运行的三个确认任务。审查时仓库为 `763e3db`，未修改训练代码或运行中的任务。以下结论覆盖并更正上文“S 阶段筛选结果”的部分旧解释。
+
+| Setting2、seed 3407、50 轮 | best VAL fine F1 | 探索性 TEST fine F1 | 相对 base TEST |
+| --- | ---: | ---: | ---: |
+| `f0b_none`（同架构、辅助权重全关） | 0.8428 | 0.8350 | +0.0088 |
+| `base`（当前完整方法） | 0.8344 | 0.8262 | 0 |
+| `no_match` | 0.8345 | 0.8285 | +0.0022 |
+| `no_topology` | 0.8328 | 0.8298 | +0.0036 |
+| `no_residual` | 0.8235 | 0.8220 | −0.0042 |
+
+- **P1，C 阶段 `f0a_prime` 的 checkpoint 恢复错误**：`federated/server_fedcosp.py` 的 `local_only` 路径每客户端自行训练共享投影，但 `best["shared"]` 仍取从未更新的 `global_shared`；`_restore_best()` 又将这份初始状态广播给所有客户端。最小桩复现：客户端共享参数训练后的偏移范数 **2.0**，最佳快照和恢复后均为 **0.0**。该 run 的训练期 VAL 曲线可用于观察，最终 TEST 和 checkpoint **不得用于 F0a → F0a′ → F0b 的容量/共享归因**。修复须保存、恢复每客户端自己的共享与私有状态，并对选中轮次做参数级回归；与原始 F0a 比较时还需交代 local-only 的逐客户端选优口径。`f0b_fed` 和 `base_fed` 使用聚合路径，不受此特定错误影响。
+- **当前 M2 原型读出未建立稳定多模态结构**：`base` warm-up 后 40 次候选更新中，按 `outputs/sweep/base/run.log` 逐轮重数有 **39 次**被 `collapse_guard` 拒绝；唯一接受的第 11 轮更新使最大原型余弦到 **0.9989**，随后几乎不再变化。原报告“36/39 次”有误。`rounds.json` 显示 match loss 在第 20/30/49 轮分别约 0.236/0.230/0.207，说明该项确有计算与反传机会，失效点主要是候选原型几何和守卫的反馈循环；$M=2/4/6$ 与温度筛选均未带来明确 fine 增益，本轮没有 $M=1$ 实跑对照。
+- **共享表征并非只有 coarse 信息**：`models/moment_fedcosp.py` 的 fine head 直接消费 $z^s$，私有 adapter 也消费它；最小反传探针中仅 fine CE 就使共享投影梯度范数约 **0.097**。用 `base/best.pt` 的 TRAIN 表征拟合标准化线性探针并在 VAL 上评估，Client7/9/10/13 仅用 $z^s$ 的 fine macro-F1 为 **0.9407 / 0.6836 / 0.7164 / 0.8126**。这不是论文基线，但足以否定“$z^s$ 没有 fine 信息”；当前以**未中心化类均值余弦方向**做 slot 软分配，无法有效读出这些差异。
+- **coarse 对照口径需更正**：`f0b_none` 的独立 coarse head 完全未训练，0.5037 不能证明 `base` 的父语义协作有增益。由同一 TEST fine 混淆矩阵把故障类合并得到 binary macro-F1：`f0b_none` **0.9616**，`base` **0.9582**；`base` 的独立共享 coarse head 为 **0.7974**。PU Client9/10 的共享 coarse F1 均为 **0.4423**，fine 决策投影则为 **0.7721 / 0.7371**；SEU gear Client13 分别为 **0.4837 / 0.9799**。这说明当前共享 head 的跨源诊断与本地 fine 决策有明显差距；仍需在 VAL 上区分校准、域偏移和表示路径问题。
+- **逐客户端收益方向写反**：本轮 `f0b_none − base` 在 PU Client9/10 分别为 **+0.0221 / +0.0769**，SEU gear Client13 为 **+0.0358**；完整方法在 CWRU Client7 为 **+0.0392**。VAL 第 49 轮的 PU 差值方向一致。先前“方法项主要让 PU/SEU gear 受益”的句子已在筛选报告更正。
+- **方法规格与当前实现的边界**：spec §4 M2 写本地 fine 类原型为共享原型软组合加私有残差；当前模型将 $[z^s,z^p]$ **拼接**输入 fine head，损失分别对 $q^s$ 做方向匹配、对 $z^p$ 做范数预算，没有显式约束“fine 类原型 = 共享组合 + 私有残差”。论文不得把该等式写成已由当前代码严格实现的约束；先测试保留固定形状共享 slot 上行协议的改法（如客户端内中心化 Fault 类均值、共享侧本地 fine 判别约束）。
+- **筛选流程与证据限制**：16 个 S run 均在第 49 轮达到最佳，单 seed、50 轮；S 阶段查看过所有 TEST，后续超参只能由 VAL 选，S 的 TEST 数字仅用于本次机理诊断。当前只实现冻结 MOMENT 的 F1，内部 LoRA/高层微调 F2 尚未测试，因此不能据此否定 FedCoSP 整体。C 阶段 100 轮 `f0b_fed`/`base_fed` 尚未完成。`scripts/fedcosp/00_sweep_setting2.sh` 的批次汇总曾因访问不存在的 `best.metric` 报 `KeyError`，训练产物仍完整；脚本汇总字段应改用实际保存的 `best.val_client_macro_f1`。
+
+后续门槛：先修复并重跑 `f0a_prime`，保留 `f0b_fed`/`base_fed` 的等预算确认；在 TRAIN/VAL 上测试 Fault 类均值中心化与 slot 占用，再决定 M2 的具体修订。主结论需多种子与正确 checkpoint 支撑。
+
+## 对 2026-10-27 复核的回应与修复（2026-10-27）
+
+复核全文见上一节。逐条回应：
+
+| 复核条目 | 我的判断 | 处理 |
+| --- | --- | --- |
+| **P1** `local_only` 的 checkpoint 恢复错误 | **成立，已确认**。`FedCoSPServer` 在 `local_only` 下 `global_shared` 从不更新，`best["shared"]` 恒为 `None`，`_restore_best()` 因此只恢复私有侧——最终模型是"私有状态来自最佳轮、共享状态来自最后一轮"的混合体 | **已修复**（见下），`f0a_prime` 已停止并将在修复后重跑 |
+| 守卫次数应为 39/40（原写 36/39） | 成立，我按 `run.log` 逐轮重数的正则漏计 | 已在 `SWEEP_RESULTS_20261026.md` 更正 |
+| **"$z^s$ 只看得到 coarse 信息"的结论错误** | **成立，我的推断错了**。线性探针（仅 $z^s$）在 Client7 达 0.9407，说明共享空间含 fine 信息；问题出在**未中心化类均值的余弦读出**丢失了幅度信息，不是空间不可分 | 已更正结论表述；下一步按复核建议试"客户端内中心化的 Fault 类均值" |
+| coarse 对照口径 | 成立。用 fine 混淆矩阵合并得到的 binary macro-F1（`base` 0.9582 / `f0b` 0.9616）才是可比口径，独立 coarse head（0.7974、PU 上 0.4423）说明跨源协作尚未成立 | 已更正 §2.4 |
+| 逐客户端收益方向写反 | 成立，是我读表方向错了：`f0b − base` 为正表示 **F0b 更好**，方法在 PU/SEU-G 上受损 | 已更正 §2.5 |
+| spec §4 M2 的"fine 原型 = 共享组合 + 私有残差"并未被代码实现 | 成立。代码用 $[z^s,z^p]$ 拼接，损失分别做方向匹配与范数预算 | 论文表述须同步；spec 待改 |
+| 基础路径 F0a 是否受 P1 影响 | **不受影响（我独立核对）**。`federated/server.py` 对 `local_only` 有 `client_best` 逐客户端最佳轮次记录与恢复（L67/L136/L142），F0a 的 0.7302 仍有效 | 归因链的起点不变 |
+
+### 修复内容（`federated/server_fedcosp.py`）
+
+1. 新增 `self.client_best`：`local_only` 每轮按**逐客户端**的 `selection_metric` 记录 `{round, metric, shared, private}`，与基础路径同口径（这样 F0a 与 F0a′ 的最佳轮次选择方式一致，才可比）。
+2. `_restore_best()`：`local_only` 分支改为**逐客户端**恢复共享 + 私有状态；没有最佳记录时**直接报错**，不再静默退回最后一轮。
+3. `save_checkpoint()`：`local_only` 保存 `shared_states`（逐客户端）与 `client_best_rounds`，`shared_state` 置 `None`（不存在唯一共享状态）。
+4. `fit()`：`local_only` 的最终日志改为报告各客户端最佳轮次的分布，不再谎称"用第 N 轮"。
+
+### 新增回归测试（`tests/verify_fedcosp.py`，217 → 221 项）
+
+- `local_only`：更差的轮次不会覆盖最佳快照；
+- `local_only`：恢复的是**逐客户端最佳那一轮**的共享状态（旧实现在此断言必失败）；
+- `local_only`：checkpoint 保存逐客户端 `shared_states`、`shared_state` 为空；
+- `local_only`：没有最佳记录时恢复必须抛 `RuntimeError`。
+
+阶段一/二/三回归全 PASS。
+
+### 下一步（按复核建议的顺序）
+
+1. **重跑 `f0a_prime`**（修复后，100 轮），与 `f0b_fed`/`base_fed` 同预算比较；三者的最佳轮次口径现已一致。
+2. **只读诊断**：在现有 `base/best.pt` 上计算"客户端内中心化的 Fault 类均值"方向与 slot 占用，看多原型能否读出稳定结构——这一步不改代码、不占 GPU 训练时间。
+3. 若第 2 步成立，再实现"中心化 slot 统计 + 共享侧 fine 判别约束"的 M2 修订版，保持固定形状上行契约不变。
+
+## 记录规则- 迁移记录必须给出来源提交、来源相对路径、目标相对路径和文件校验值。
 - 数据读取记录必须说明使用的 setting、客户端数、标签映射版本和只读确认。
 - 联邦训练记录必须给出配置文件、完整数据范围、模型、随机种子和 checkpoint 位置。
 - 代码自检仅记录为工程检查，不能写入实验结果或比较表。

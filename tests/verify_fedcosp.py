@@ -18,6 +18,7 @@
 """
 
 import argparse
+import copy
 import math
 import os
 import shutil
@@ -1271,6 +1272,53 @@ def check_fedcosp_end_to_end(cfg, root, base_dir, setting, device, workdir):
            str(tuple(checkpoint["prototypes"]["fault_prototypes"].shape)))
     for name in ("summary.json", "rounds.json", "run.log", "config_effective.json"):
         record("产物 %s 已写出" % name, os.path.exists(os.path.join(workdir, name)), "")
+
+    # ---- 复查 P1：local_only 下 checkpoint 恢复必须用**逐客户端最佳状态** ----
+    # 旧实现的 bug：local_only 时 self.best["shared"] 恒为 None（global_shared 从未更新），
+    # _restore_best 因此跳过共享侧，最终模型是"私有状态来自最佳轮、共享状态来自最后一轮"的
+    # 混合体，且 TEST 数字不可用于容量/共享归因。
+    from federated.state_partition import split_fedcosp_state, tensors_allclose
+
+    local_overrides = copy.deepcopy(overrides)
+    local_overrides["federated"] = dict(local_overrides["federated"], algorithm="local_only",
+                                        rounds=1)
+    # 装配时要再次注入假骨干（前面 finally 已把 builder 还原），否则本地会去找 momentfm
+    exp_fedcosp.build_fedcosp_model = stub_builder
+    try:
+        server_local, _meta_local = exp_fedcosp.build_fedcosp_experiment(
+            cfg, root=root, base_dir=base_dir, setting=setting, device_spec=device,
+            clients=clients, overrides=local_overrides)
+    finally:
+        exp_fedcosp.build_fedcosp_model = original
+    client_ids = sorted(server_local.clients)
+    probe_id = client_ids[0]
+    probe_model = server_local.clients[probe_id].model
+    server_local._record_client_best(dict((cid, {"client_macro_f1": 0.9}) for cid in client_ids), 0)
+    best_shared = dict((key, value.clone())
+                       for key, value in server_local.client_best[probe_id]["shared"].items())
+    with torch.no_grad():
+        probe_model.shared_projection.weight.add_(1.0)
+    server_local._record_client_best(dict((cid, {"client_macro_f1": 0.1}) for cid in client_ids), 1)
+    record("local_only：更差的轮次不会覆盖最佳快照",
+           server_local.client_best[probe_id]["round"] == 0,
+           "轮次=%s" % server_local.client_best[probe_id]["round"])
+    server_local._restore_best()
+    record("local_only：恢复的是逐客户端最佳那一轮的共享状态（不是最后一轮）",
+           tensors_allclose(split_fedcosp_state(probe_model)[0], best_shared, atol=1e-6), "")
+    local_path = os.path.join(workdir, "local_only.pt")
+    server_local.save_checkpoint(local_path)
+    local_ckpt = torch.load(local_path, map_location="cpu")
+    record("local_only：checkpoint 保存逐客户端共享状态、shared_state 为空",
+           local_ckpt.get("shared_states") is not None
+           and len(local_ckpt["shared_states"]) == len(client_ids)
+           and local_ckpt.get("shared_state") is None
+           and local_ckpt.get("client_best_rounds") is not None,
+           "shared_states=%s" % (None if local_ckpt.get("shared_states") is None
+                                 else len(local_ckpt["shared_states"])))
+    expect_raises("local_only：没有最佳轮次记录时恢复必须报错（不能静默用最后一轮）",
+                  RuntimeError,
+                  lambda: (setattr(server_local, "client_best", {}),
+                           server_local._restore_best())[1])
 
 
 class FakeTrainingSet(torch.utils.data.Dataset):

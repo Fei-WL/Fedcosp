@@ -22,7 +22,8 @@ import torch
 from federated.aggregation import fedavg
 from federated.metrics import aggregate_client_metrics, per_client_key
 from federated.state_partition import describe as partition_description
-from federated.state_partition import load_private_state, load_shared_state, private_state
+from federated.state_partition import (load_private_state, load_shared_state, private_state,
+                                       shared_state)
 from models.fedcosp_modules import (_finite_scalar, _require_number, PrototypeBank,
                                     make_public_summary)
 
@@ -77,6 +78,8 @@ class FedCoSPServer(object):
         self.global_shared = initial_shared
         self.history = []
         self.best = None
+        # local_only：每个客户端在 selection_metric 上自己最好那一轮的状态（与基础路径同口径）
+        self.client_best = {}
         self.rounds_run = 0
         self.rounds_without_improvement = 0
         self.rounds_without_stop_improvement = 0
@@ -150,6 +153,8 @@ class FedCoSPServer(object):
         bank_update = self._update_bank(results, round_idx)
 
         per_client, summary, coarse = self.evaluate_clients("val")
+        if self.algorithm == "local_only":
+            self._record_client_best(per_client, round_idx)
         metric = summary.get(self.selection_metric)
         if metric is None:
             raise KeyError("VAL 汇总里没有选择指标 %r" % self.selection_metric)
@@ -262,6 +267,29 @@ class FedCoSPServer(object):
             "fault_weights": self.bank.fault_weights.detach().cpu().clone(),
         }
 
+    def _record_client_best(self, per_client, round_idx):
+        """local_only：逐客户端记录 selection_metric 最好那一轮的状态。
+
+        与基础路径 ``federated/server.py`` 同口径：local_only 下各客户端是独立模型，
+        用"全局同一轮"做选择会让所有客户端被绑在同一个轮次上，与 F0a 的逐客户端早停不可比。
+        这里同时保存共享与私有状态——local_only 的共享投影是各客户端自己训练的，
+        不存在唯一的 global_shared，因此**不能**用 ``self.best["shared"]`` 恢复。
+        """
+        for client_id, metrics in per_client.items():
+            value = metrics.get(self.selection_metric)
+            if value is None:
+                continue
+            entry = self.client_best.get(client_id)
+            if entry is not None and not self._is_better(float(value), entry["metric"]):
+                continue
+            client = self.clients[client_id]
+            self.client_best[client_id] = {
+                "round": int(round_idx),
+                "metric": float(value),
+                "shared": shared_state(client.model),
+                "private": private_state(client.model),
+            }
+
     def _private_snapshot(self):
         """私有状态快照（只在本地 checkpoint 里；不上行）。"""
         return dict((client_id, private_state(client.model))
@@ -298,9 +326,17 @@ class FedCoSPServer(object):
 
         per_client, summary, coarse = self.evaluate_clients("test")
         coarse_summary = aggregate_client_metrics(coarse)
-        self.log("[final] 用第 %d 轮的最佳状态评估 TEST：fine %s %.4f，coarse macro-F1 %.4f"
-                 % (self.best["round"], self.selection_metric, self.best["metric"],
-                    coarse_summary["client_macro_f1"]))
+        if self.algorithm == "local_only":
+            rounds_used = sorted(entry["round"] for entry in self.client_best.values())
+            self.log("[final] local_only：各客户端用自己最佳那一轮评估 TEST"
+                     "（轮次 %d–%d，中位 %d）；fine %s 客户端宏平均 %.4f，coarse macro-F1 %.4f"
+                     % (rounds_used[0], rounds_used[-1], rounds_used[len(rounds_used) // 2],
+                        self.selection_metric, summary["client_macro_f1"],
+                        coarse_summary["client_macro_f1"]))
+        else:
+            self.log("[final] 用第 %d 轮的最佳状态评估 TEST：fine %s %.4f，coarse macro-F1 %.4f"
+                     % (self.best["round"], self.selection_metric, self.best["metric"],
+                        coarse_summary["client_macro_f1"]))
 
         return {
             "algorithm": self.algorithm,
@@ -317,6 +353,8 @@ class FedCoSPServer(object):
             "partition": self.partition,
             "best": {"round": self.best["round"],
                      "val_%s" % self.selection_metric: self.best["metric"]},
+            "client_best_rounds": dict((client_id, entry["round"])
+                                       for client_id, entry in sorted(self.client_best.items())),
             "val_scores": [{"round": item["round"], "value": item["selection_value"],
                             "is_best": item["is_best"]} for item in self.history],
             "test_per_client": per_client,
@@ -329,6 +367,18 @@ class FedCoSPServer(object):
         }
 
     def _restore_best(self):
+        if self.algorithm == "local_only":
+            # local_only：每个客户端恢复自己最好那一轮（共享+私有），与基础路径一致
+            if not self.client_best:
+                raise RuntimeError("local_only 没有记录任何客户端最佳轮次")
+            for client_id, entry in sorted(self.client_best.items()):
+                client = self.clients[client_id]
+                load_shared_state(client.model, entry["shared"])
+                load_private_state(client.model, entry["private"])
+            missing = [cid for cid in sorted(self.clients) if cid not in self.client_best]
+            if missing:
+                raise RuntimeError("这些客户端没有最佳轮次记录：%s" % missing)
+            return
         if self.best.get("shared") is not None:
             self.global_shared = self.best["shared"]
             self._broadcast_shared(self.global_shared)
@@ -353,7 +403,15 @@ class FedCoSPServer(object):
         payload = {
             "method": "fedcosp",
             "round": self.best["round"] if self.best else None,
-            "shared_state": self.global_shared,
+            # local_only 下不存在唯一的 global_shared：每个客户端各自训练共享投影，
+            # 因此额外保存逐客户端的共享状态（shared_states），shared_state 为 None。
+            "shared_states": (dict((client_id, shared_state(client.model))
+                                   for client_id, client in sorted(self.clients.items()))
+                              if self.algorithm == "local_only" else None),
+            "client_best_rounds": dict((client_id, entry["round"])
+                                       for client_id, entry in sorted(self.client_best.items())),
+            # local_only 没有唯一的共享状态（各客户端自己训练），只保存逐客户端副本
+            "shared_state": None if self.algorithm == "local_only" else self.global_shared,
             "prototypes": self._bank_snapshot(),
             "private_states": self._private_snapshot(),
             "partition": self.partition,
