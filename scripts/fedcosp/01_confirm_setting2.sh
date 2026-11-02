@@ -24,9 +24,14 @@ PY="${PY:-$HOME/miniconda3/envs/qwen35/bin/python}"
 CONFIG="${CONFIG:-configs/fedcosp/rotatebearing_fedcosp_setting2.json}"
 ROUNDS="${ROUNDS:-100}"
 SEED="${SEED:-3407}"
-OUTROOT="outputs/confirm"
-LOGDIR="outputs/logs/fedcosp_confirm"
-mkdir -p "$OUTROOT" "$LOGDIR"
+# 机器相关路径全部可用环境变量覆盖（见 configs/fedcosp/host_4090.env）
+BASE_DIR="${FEDCOSP_BASE_DIR:-}"
+DATA_ROOT="${FEDCOSP_DATA_ROOT:-}"
+MODEL_PATH="${FEDCOSP_MODEL_PATH:-}"
+OUTROOT="${OUTROOT:-outputs/confirm}"
+LOGDIR="${LOGDIR:-outputs/logs/fedcosp_confirm}"
+TMP_ROOT="${TMPDIR:-/tmp}"
+mkdir -p "$OUTROOT" "$LOGDIR" "$TMP_ROOT"
 
 stamp() { date +%H:%M:%S; }
 say()   { echo "[$(stamp)] $*"; }
@@ -44,12 +49,17 @@ launch() {   # launch <gpu> <name> [额外参数...]
   local gpu="$1"
   local name="$2"
   shift 2
-  CUDA_VISIBLE_DEVICES="$gpu" TMPDIR=/home/fwl/tmp PYTHONIOENCODING=utf-8 \
+  local extra=()
+  if [ -n "$DATA_ROOT" ]; then extra+=(--root "$DATA_ROOT"); fi
+  if [ -n "$BASE_DIR" ]; then extra+=(--base-dir "$BASE_DIR"); fi
+  if [ -n "$MODEL_PATH" ]; then extra+=(--set "model.path=$MODEL_PATH"); fi
+  CUDA_VISIBLE_DEVICES="$gpu" TMPDIR="$TMP_ROOT" PYTHONIOENCODING=utf-8 \
     "$PY" -u run_fedcosp.py \
       --config "$CONFIG" \
       --rounds "$ROUNDS" \
       --seed "$SEED" \
       --output-dir "$OUTROOT/$name" \
+      "${extra[@]}" \
       "$@" > "$LOGDIR/$name.log" 2>&1 &
   say "启动 $name  gpu=$gpu  pid=$!"
 }
