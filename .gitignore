@@ -17,3 +17,4 @@ pretrained/
 .vscode/
 .idea/
 .DS_Store
+outputs/speedtest/
