@@ -189,7 +189,7 @@ def build_experiment(cfg, root=None, base_dir=None, setting=None, device_spec="a
 
 
 def run_federated(cfg, root=None, base_dir=None, setting=None, device_spec="auto",
-                  clients=None, overrides=None, output_dir=None):
+                  clients=None, overrides=None, output_dir=None, resume=None, checkpoint_every=5):
     """跑完整个联邦训练并写出产物，返回 ``(summary, meta)``。"""
     started = time.time()
     server, meta = build_experiment(cfg, root=root, base_dir=base_dir, setting=setting,
