@@ -1293,12 +1293,30 @@ def check_fedcosp_end_to_end(cfg, root, base_dir, setting, device, workdir):
     client_ids = sorted(server_local.clients)
     probe_id = client_ids[0]
     probe_model = server_local.clients[probe_id].model
-    server_local._record_client_best(dict((cid, {"client_macro_f1": 0.9}) for cid in client_ids), 0)
+    # 集成检查：真正跑一轮，确认 run_round 能把逐客户端最佳记录下来
+    # （旧实现用汇总键 client_macro_f1 查 per_client，永远取不到值 -> client_best 为空，
+    #   直到第 100 轮 _restore_best 才崩；这里第 0 轮就会暴露）
+    server_local.run_round(0)
+    record("local_only：第 0 轮就能记录逐客户端最佳轮次",
+           len(server_local.client_best) == len(client_ids)
+           and all(entry["round"] == 0 for entry in server_local.client_best.values()),
+           "记录 %d/%d 个客户端" % (len(server_local.client_best), len(client_ids)))
+    record("local_only：逐客户端指标名映射正确",
+           server_local.per_client_metric == "macro_f1",
+           "per_client_metric=%r（selection_metric=%r）"
+           % (server_local.per_client_metric, server_local.selection_metric))
+
+    # 再手工验证"更差的轮次不覆盖最佳"
+    metric_key = server_local.per_client_metric
+    client_ids = sorted(server_local.clients)
+    probe_id = client_ids[0]
+    probe_model = server_local.clients[probe_id].model
+    server_local._record_client_best(dict((cid, {metric_key: 0.9}) for cid in client_ids), 0)
     best_shared = dict((key, value.clone())
                        for key, value in server_local.client_best[probe_id]["shared"].items())
     with torch.no_grad():
         probe_model.shared_projection.weight.add_(1.0)
-    server_local._record_client_best(dict((cid, {"client_macro_f1": 0.1}) for cid in client_ids), 1)
+    server_local._record_client_best(dict((cid, {metric_key: 0.1}) for cid in client_ids), 1)
     record("local_only：更差的轮次不会覆盖最佳快照",
            server_local.client_best[probe_id]["round"] == 0,
            "轮次=%s" % server_local.client_best[probe_id]["round"])

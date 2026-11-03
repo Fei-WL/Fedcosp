@@ -155,6 +155,11 @@ class FedCoSPServer(object):
         per_client, summary, coarse = self.evaluate_clients("val")
         if self.algorithm == "local_only":
             self._record_client_best(per_client, round_idx)
+            if not self.client_best:
+                raise RuntimeError(
+                    "local_only 在第 %d 轮没有记录到任何客户端最佳轮次：逐客户端指标名 %r "
+                    "在 per_client 里不存在（selection_metric=%r）"
+                    % (round_idx, self.per_client_metric, self.selection_metric))
         metric = summary.get(self.selection_metric)
         if metric is None:
             raise KeyError("VAL 汇总里没有选择指标 %r" % self.selection_metric)
@@ -276,7 +281,7 @@ class FedCoSPServer(object):
         不存在唯一的 global_shared，因此**不能**用 ``self.best["shared"]`` 恢复。
         """
         for client_id, metrics in per_client.items():
-            value = metrics.get(self.selection_metric)
+            value = metrics.get(self.per_client_metric)
             if value is None:
                 continue
             entry = self.client_best.get(client_id)
