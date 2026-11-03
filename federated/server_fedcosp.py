@@ -80,6 +80,10 @@ class FedCoSPServer(object):
         self.best = None
         # local_only：每个客户端在 selection_metric 上自己最好那一轮的状态（与基础路径同口径）
         self.client_best = {}
+        # 断点续跑：resume_path 指向 latest.pt；进程被杀后重启可接着跑
+        self.resume_path = None
+        self.resume_round = -1
+        self.checkpoint_every = 5
         self.rounds_run = 0
         self.rounds_without_improvement = 0
         self.rounds_without_stop_improvement = 0
@@ -262,6 +266,66 @@ class FedCoSPServer(object):
         candidate["slot_share"] = self.bank.diagnostics()["slot_share"]
         return candidate
 
+    # ------------------------------------------------------------------ 断点续跑
+    def save_resume_state(self, path):
+        """把"能继续训练"的完整状态落盘（进程被杀后从这里恢复）。"""
+        directory = os.path.dirname(os.path.abspath(path))
+        if directory and not os.path.isdir(directory):
+            os.makedirs(directory)
+        payload = {
+            "kind": "fedcosp_resume",
+            "algorithm": self.algorithm,
+            "round": self.rounds_run - 1,
+            "global_shared": self.global_shared,
+            "shared_states": (dict((client_id, shared_state(client.model))
+                                   for client_id, client in sorted(self.clients.items()))
+                              if self.algorithm == "local_only" else None),
+            "private_states": self._private_snapshot(),
+            "bank_state": self.bank.state_dict(),
+            "history": self.history,
+            "best": self.best,
+            "client_best": (dict((client_id, {"round": entry["round"],
+                                              "metric": entry["metric"],
+                                              "shared": entry["shared"],
+                                              "private": entry["private"]})
+                                 for client_id, entry in self.client_best.items())
+                            if self.algorithm == "local_only" else None),
+            "stop_best_value": self.stop_best_value,
+            "rounds_without_improvement": self.rounds_without_improvement,
+            "rounds_without_stop_improvement": self.rounds_without_stop_improvement,
+        }
+        torch.save(payload, path)
+        self.log("[checkpoint] 已写断点 %s（第 %d 轮）" % (path, self.rounds_run - 1))
+        return path
+
+    def load_resume_state(self, path):
+        """从断点恢复：含每客户端共享/私有状态、原型库、历史与早停计数。"""
+        payload = torch.load(path, map_location="cpu")
+        if payload.get("kind") != "fedcosp_resume":
+            raise ValueError("%s 不是断点文件（kind=%r）" % (path, payload.get("kind")))
+        if payload["algorithm"] != self.algorithm:
+            raise ValueError("断点算法 %r 与当前 %r 不一致"
+                             % (payload["algorithm"], self.algorithm))
+        if payload.get("shared_states"):
+            for client_id, state in payload["shared_states"].items():
+                load_shared_state(self.clients[client_id].model, state)
+        elif payload.get("global_shared"):
+            self.global_shared = payload["global_shared"]
+            self._broadcast_shared(self.global_shared)
+        for client_id, state in (payload.get("private_states") or {}).items():
+            load_private_state(self.clients[client_id].model, state)
+        if payload.get("bank_state"):
+            self.bank.load_state_dict(payload["bank_state"])
+        self.history = payload.get("history") or []
+        self.best = payload.get("best")
+        self.client_best = payload.get("client_best") or {}
+        self.stop_best_value = payload.get("stop_best_value")
+        self.rounds_without_improvement = payload.get("rounds_without_improvement", 0)
+        self.rounds_without_stop_improvement = payload.get("rounds_without_stop_improvement", 0)
+        self.rounds_run = int(payload["round"]) + 1
+        self.resume_round = int(payload["round"])
+        return self.resume_round
+
     def _bank_snapshot(self):
         return {
             "normal_prototype": self.bank.normal_prototype.detach().cpu().clone(),
@@ -316,13 +380,21 @@ class FedCoSPServer(object):
                                    "，早停 patience=%d（min_rounds=%d，判停指标 %s）"
                                    % (self.patience, self.min_rounds, self.stop_metric)
                                    if self.patience > 0 else "，不早停"))
-        for round_idx in range(self.rounds):
+        start_round = self.resume_round + 1 if self.resume_path else 0
+        if self.resume_path:
+            self.log("[resume] 从 %s 继续，已完成 %d 轮，从第 %d 轮接着跑"
+                     % (self.resume_path, self.resume_round + 1, start_round))
+        for round_idx in range(start_round, self.rounds):
             self.run_round(round_idx)
+            if self.resume_path and (round_idx + 1) % self.checkpoint_every == 0:
+                self.save_resume_state(self.resume_path)
             if self.should_stop():
                 self.stopped_early = True
                 self.log("[early-stop] 第 %d 轮后停止：%s 连续 %d 轮没有提升"
                          % (round_idx, self.stop_metric, self.rounds_without_stop_improvement))
                 break
+        if self.resume_path:
+            self.save_resume_state(self.resume_path)
 
         if self.best is None:
             raise RuntimeError("没有产生任何最佳 checkpoint，检查选择指标 %s"

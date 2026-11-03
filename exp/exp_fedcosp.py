@@ -121,7 +121,7 @@ def build_fedcosp_experiment(cfg, root=None, base_dir=None, setting=None, device
 
 
 def run_fedcosp(cfg, root=None, base_dir=None, setting=None, device_spec="auto", clients=None,
-                overrides=None, output_dir=None):
+                overrides=None, output_dir=None, resume=None, checkpoint_every=5):
     """跑完 FedCoSP 训练并写出产物，返回 ``(summary, meta)``。"""
     started = time.time()
     server, meta = build_fedcosp_experiment(cfg, root=root, base_dir=base_dir, setting=setting,
@@ -131,6 +131,13 @@ def run_fedcosp(cfg, root=None, base_dir=None, setting=None, device_spec="auto",
     if not os.path.isdir(directory):
         os.makedirs(directory)
 
+    if resume:
+        server.resume_path = resume
+        server.checkpoint_every = int(checkpoint_every)
+        if os.path.exists(resume):
+            server.load_resume_state(resume)
+        else:
+            server.log("[resume] 断点 %s 不存在，从头开始" % resume)
     summary = server.fit()
     summary["meta"] = dict((key, value) for key, value in meta.items()
                            if key != "effective_config")
@@ -167,6 +174,10 @@ def main(argv=None):  # pragma: no cover - 入口只做参数解析与转发
     parser.add_argument("--local-epochs", type=int, default=None)
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--output-dir", default=None)
+    parser.add_argument("--resume", default=None, metavar="PATH",
+                        help="断点文件（latest.pt）；存在则接着跑，否则从头开始")
+    parser.add_argument("--checkpoint-every", type=int, default=5,
+                        help="每多少轮写一次断点（默认 5）")
     parser.add_argument("--set", action="append", default=None, metavar="KEY=VALUE",
                         help="覆盖任意配置项（点号路径），例如 --set fedcosp.fault_prototypes=6")
     args = parser.parse_args(argv)
@@ -191,7 +202,8 @@ def main(argv=None):  # pragma: no cover - 入口只做参数解析与转发
     clients = [name.strip() for name in args.clients.split(",")] if args.clients else None
     summary, meta = run_fedcosp(cfg, root=args.root, base_dir=args.base_dir,
                                 setting=args.setting, device_spec=args.device, clients=clients,
-                                overrides=overrides, output_dir=args.output_dir)
+                                overrides=overrides, output_dir=args.output_dir,
+                                resume=args.resume, checkpoint_every=args.checkpoint_every)
     aggregated = summary["test_summary"]
     coarse = summary["test_coarse_summary"]
     print("")

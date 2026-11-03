@@ -1333,6 +1333,50 @@ def check_fedcosp_end_to_end(cfg, root, base_dir, setting, device, workdir):
            and local_ckpt.get("client_best_rounds") is not None,
            "shared_states=%s" % (None if local_ckpt.get("shared_states") is None
                                  else len(local_ckpt["shared_states"])))
+    # ---- 断点续跑：进程被杀后能接着跑（4090 上实测会被外部 SIGKILL）----
+    resume_path = os.path.join(workdir, "latest.pt")
+    resume_overrides = copy.deepcopy(overrides)
+    resume_overrides["federated"] = dict(resume_overrides["federated"], rounds=2)
+    exp_fedcosp.build_fedcosp_model = stub_builder
+    try:
+        server_a, _meta_a = exp_fedcosp.build_fedcosp_experiment(
+            cfg, root=root, base_dir=base_dir, setting=setting, device_spec=device,
+            clients=clients, overrides=resume_overrides)
+    finally:
+        exp_fedcosp.build_fedcosp_model = original
+    server_a.resume_path = resume_path
+    server_a.checkpoint_every = 1
+    server_a.run_round(0)
+    server_a.save_resume_state(resume_path)
+    saved_shared = dict((key, value.clone()) for key, value in server_a.global_shared.items())
+    saved_private = server_a._private_snapshot()
+    saved_bank = dict((key, value.clone()) for key, value in server_a.bank.state_dict().items())
+
+    exp_fedcosp.build_fedcosp_model = stub_builder
+    try:
+        server_b, _meta_b = exp_fedcosp.build_fedcosp_experiment(
+            cfg, root=root, base_dir=base_dir, setting=setting, device_spec=device,
+            clients=clients, overrides=resume_overrides)
+    finally:
+        exp_fedcosp.build_fedcosp_model = original
+    server_b.resume_path = resume_path
+    server_b.checkpoint_every = 1
+    server_b.load_resume_state(resume_path)
+    record("断点：恢复后轮次与 resume_round 正确",
+           server_b.rounds_run == 1 and server_b.resume_round == 0,
+           "rounds_run=%d resume_round=%d" % (server_b.rounds_run, server_b.resume_round))
+    record("断点：共享状态逐元素一致",
+           tensors_allclose(server_b.global_shared, saved_shared, atol=0.0), "")
+    loaded_private = server_b._private_snapshot()
+    record("断点：各客户端私有状态逐元素一致",
+           all(tensors_allclose(saved_private[cid], loaded_private[cid], atol=0.0)
+               for cid in saved_private), "")
+    record("断点：原型库状态一致",
+           all(torch.equal(saved_bank[key], server_b.bank.state_dict()[key]) for key in saved_bank), "")
+    summary_b = server_b.fit()
+    record("断点：fit 能从断点接着跑完剩余轮次",
+           summary_b["rounds_run"] == 2 and os.path.exists(resume_path),
+           "rounds_run=%s" % summary_b["rounds_run"])
     expect_raises("local_only：没有最佳轮次记录时恢复必须报错（不能静默用最后一轮）",
                   RuntimeError,
                   lambda: (setattr(server_local, "client_best", {}),
