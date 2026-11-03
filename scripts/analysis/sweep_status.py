@@ -71,7 +71,8 @@ def main():
         if summary:
             finished += 1
             status = "完成  best_VAL=%.4f  TEST_F1=%.4f" % (
-                summary["best"]["metric"], summary["test_summary"]["client_macro_f1"])
+                summary["best"].get("val_client_macro_f1", float("nan")),
+                summary["test_summary"]["client_macro_f1"])
         elif "Traceback" in "".join(lines[-40:]):
             status = "失败（看日志）"
         else:
