@@ -93,7 +93,9 @@ def main():
     data = dict((name, load_summary(directory, name)) for name in runs)
     missing = [name for name, value in data.items() if value is None]
     if missing:
-        print("缺少这些 run 的结果：%s" % missing)
+        print("！缺少这些 run 的结果（跳过）：%s" % missing)
+    runs = [name for name in runs if data[name] is not None]
+    if not runs:
         return 1
 
     f0a = None
@@ -141,7 +143,8 @@ def main():
         chain.append(("F0a 本地线性头", f0a["test_summary"]["client_macro_f1"]))
     for name, label in (("f0a_prime", "f0a_prime 同架构不聚合"), ("f0b_fed", "f0b_fed 只共享投影"),
                         ("base_fed", "base_fed 完整方法")):
-        chain.append((label, data[name]["test_summary"]["client_macro_f1"]))
+        if data.get(name) is not None:
+            chain.append((label, data[name]["test_summary"]["client_macro_f1"]))
     for index, (label, value) in enumerate(chain):
         if index == 0:
             print("  %-28s %.4f" % (label, value))
@@ -151,24 +154,29 @@ def main():
 
     print("")
     print("逐客户端 TEST fine macro-F1")
-    clients = sorted(data["base_fed"]["test_per_client"],
+    reference = data.get("base_fed") or data.get("f0b_fed") or data[runs[-1]]
+    clients = sorted(reference["test_per_client"],
                      key=lambda key: int("".join(ch for ch in key if ch.isdigit()) or 0))
     header2 = "%-9s %4s %9s %9s %9s %11s %11s" % (
         "client", "K", "F0a", "f0a_prime", "f0b_fed", "base_fed", "共享+方法")
     print(header2)
     print("-" * len(header2))
     for client_id in clients:
-        k = len(data["base_fed"]["test_per_client"][client_id]["per_class_f1"])
+        k = len(reference["test_per_client"][client_id]["per_class_f1"])
         f0a_value = (f0a["test_per_client"][client_id]["macro_f1"]
                      if f0a and client_id in f0a.get("test_per_client", {}) else float("nan"))
-        values = [data[name]["test_per_client"][client_id]["macro_f1"] for name in runs]
+        values = []
+        for name in runs:
+            item = data.get(name)
+            values.append(item["test_per_client"][client_id]["macro_f1"]
+                          if item and client_id in item["test_per_client"] else float("nan"))
         print("%-9s %4d %9.4f %9.4f %9.4f %9.4f %+11.4f"
               % (client_id, k, f0a_value, values[0], values[1], values[2],
                  values[2] - values[0]))
 
     print("")
     print("机理指标（仅 base_fed 有意义：M2 原型库与预声明规则）")
-    record = data["base_fed"]
+    record = data.get("base_fed") or {}
     diagnostics = ((record.get("prototypes") or {}).get("prototypes") or {}).get("diagnostics") or {}
     log_info = scan_log(os.path.join(logdir, "base_fed.log"))
     print("  slot_share            = %s" % diagnostics.get("slot_share"))
@@ -181,7 +189,7 @@ def main():
 
     print("")
     print("local_only 的逐客户端最佳轮次（f0a_prime，修复后的口径）")
-    rounds = data["f0a_prime"].get("client_best_rounds") or {}
+    rounds = (data.get("f0a_prime") or {}).get("client_best_rounds") or {}
     if rounds:
         ordered = sorted(rounds.values())
         print("  覆盖 %d 个客户端，轮次 %d–%d，中位 %d"
