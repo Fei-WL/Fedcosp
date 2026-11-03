@@ -165,14 +165,14 @@ def main():
         k = len(reference["test_per_client"][client_id]["per_class_f1"])
         f0a_value = (f0a["test_per_client"][client_id]["macro_f1"]
                      if f0a and client_id in f0a.get("test_per_client", {}) else float("nan"))
-        values = []
-        for name in runs:
+        values = {}
+        for name in ("f0a_prime", "f0b_fed", "base_fed"):
             item = data.get(name)
-            values.append(item["test_per_client"][client_id]["macro_f1"]
-                          if item and client_id in item["test_per_client"] else float("nan"))
+            values[name] = (item["test_per_client"][client_id]["macro_f1"]
+                            if item and client_id in item["test_per_client"] else float("nan"))
         print("%-9s %4d %9.4f %9.4f %9.4f %9.4f %+11.4f"
-              % (client_id, k, f0a_value, values[0], values[1], values[2],
-                 values[2] - values[0]))
+              % (client_id, k, f0a_value, values["f0a_prime"], values["f0b_fed"],
+                 values["base_fed"], values["base_fed"] - values["f0a_prime"]))
 
     print("")
     print("机理指标（仅 base_fed 有意义：M2 原型库与预声明规则）")
