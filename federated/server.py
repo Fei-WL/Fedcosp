@@ -68,6 +68,10 @@ class FederatedServer(object):
         self.client_stop_best = {}      # local_only：每个客户端在 stop_metric 上的最好值
         self.client_stale_rounds = {}   # local_only：每个客户端连续多少轮判停指标没提升
         self.rounds_run = 0
+        # 断点续跑（4090 上长任务会被外部 SIGKILL，每 30 分钟一次）
+        self.resume_path = None
+        self.resume_round = -1
+        self.checkpoint_every = 5
         self.rounds_without_improvement = 0        # selection_metric，用于选 checkpoint
         self.rounds_without_stop_improvement = 0   # stop_metric，用于判停
         self.stop_best_value = None
@@ -125,6 +129,57 @@ class FederatedServer(object):
         if reference is None:
             return True
         return value > reference if self.selection_greater_is_better else value < reference
+
+    # ------------------------------------------------------------------ 断点续跑
+    def save_resume_state(self, path):
+        """保存可继续训练的完整状态（进程被杀后从这里恢复）。"""
+        directory = os.path.dirname(os.path.abspath(path))
+        if directory and not os.path.isdir(directory):
+            os.makedirs(directory)
+        payload = {
+            "kind": "fed_resume",
+            "algorithm": self.algorithm,
+            "round": self.rounds_run - 1,
+            "global_state": self.global_state,
+            "client_states": dict((client_id, get_trainable_state(client.model))
+                                  for client_id, client in sorted(self.clients.items())),
+            "client_best": self.client_best,
+            "client_stop_best": self.client_stop_best,
+            "client_stale_rounds": self.client_stale_rounds,
+            "history": self.history,
+            "best": self.best,
+            "rounds_without_improvement": self.rounds_without_improvement,
+            "rounds_without_stop_improvement": self.rounds_without_stop_improvement,
+            "stop_best_value": self.stop_best_value,
+        }
+        torch.save(payload, path)
+        self.log("[checkpoint] 已写断点 %s（第 %d 轮）" % (path, self.rounds_run - 1))
+        return path
+
+    def load_resume_state(self, path):
+        """从断点恢复：全局/逐客户端可训练状态、历史、最佳快照与早停计数。"""
+        payload = torch.load(path, map_location="cpu")
+        if payload.get("kind") != "fed_resume":
+            raise ValueError("%s 不是基础路径断点（kind=%r）" % (path, payload.get("kind")))
+        if payload["algorithm"] != self.algorithm:
+            raise ValueError("断点算法 %r 与当前 %r 不一致"
+                             % (payload["algorithm"], self.algorithm))
+        self.global_state = payload.get("global_state")
+        if self.global_state is not None:
+            self._broadcast(self.global_state)
+        for client_id, state in (payload.get("client_states") or {}).items():
+            load_trainable_state(self.clients[client_id].model, state)
+        self.client_best = payload.get("client_best") or {}
+        self.client_stop_best = payload.get("client_stop_best") or {}
+        self.client_stale_rounds = payload.get("client_stale_rounds") or {}
+        self.history = payload.get("history") or []
+        self.best = payload.get("best")
+        self.rounds_without_improvement = payload.get("rounds_without_improvement", 0)
+        self.rounds_without_stop_improvement = payload.get("rounds_without_stop_improvement", 0)
+        self.stop_best_value = payload.get("stop_best_value")
+        self.rounds_run = int(payload["round"]) + 1
+        self.resume_round = int(payload["round"])
+        return self.resume_round
 
     def _snapshot(self):
         """当前“最佳模型”的快照。
@@ -283,8 +338,14 @@ class FederatedServer(object):
                     "，早停 patience=%d（min_rounds=%d，判停指标 %s）"
                     % (self.patience, self.min_rounds, self.stop_metric)
                     if self.patience > 0 else "，不早停"))
-        for round_idx in range(self.rounds):
+        start_round = self.resume_round + 1 if self.resume_path else 0
+        if self.resume_path and self.resume_round >= 0:
+            self.log("[resume] 从 %s 继续，已完成 %d 轮，从第 %d 轮接着跑"
+                     % (self.resume_path, self.resume_round + 1, start_round))
+        for round_idx in range(start_round, self.rounds):
             self.run_round(round_idx)
+            if self.resume_path and (round_idx + 1) % self.checkpoint_every == 0:
+                self.save_resume_state(self.resume_path)
             if self.should_stop():
                 self.stopped_early = True
                 if self.algorithm == "local_only":
@@ -306,6 +367,8 @@ class FederatedServer(object):
                                 self.selection_metric, self.best["metric"], self.best["round"]))
                 break
 
+        if self.resume_path:
+            self.save_resume_state(self.resume_path)
         if self.best is None:
             raise RuntimeError("没有产生任何最佳 checkpoint，检查选择指标 %s" % self.selection_metric)
         if self.algorithm == "local_only":

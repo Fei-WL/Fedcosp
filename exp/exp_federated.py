@@ -216,6 +216,13 @@ def run_federated(cfg, root=None, base_dir=None, setting=None, device_spec="auto
     if meta["unknown_model_params"]:
         server.log("!! 配置里这些模型参数没有默认值，可能拼错：%s" % meta["unknown_model_params"])
 
+    if resume:
+        server.resume_path = resume
+        server.checkpoint_every = int(checkpoint_every)
+        if os.path.exists(resume):
+            server.load_resume_state(resume)
+        else:
+            server.log("[resume] 断点 %s 不存在，从头开始" % resume)
     summary = server.fit()
     # summary.json 里不重复塞整份配置，配置单独写 config_effective.json
     summary["meta"] = dict((key, value) for key, value in meta.items()

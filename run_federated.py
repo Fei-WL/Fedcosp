@@ -93,6 +93,10 @@ def parse_args():
     parser.add_argument("--num-workers", type=int, default=None, help="覆盖 dataloader.num_workers")
     # 产物
     parser.add_argument("--output-dir", default=None, help="产物目录，覆盖配置里的 output_dir")
+    parser.add_argument("--resume", default=None, metavar="PATH",
+                        help="断点文件（latest.pt）；存在则接着跑，否则从头开始")
+    parser.add_argument("--checkpoint-every", type=int, default=5,
+                        help="每多少轮写一次断点（默认 5）")
 
     for flag, _name, value_type in MODEL_PARAM_FLAGS:
         parser.add_argument(flag, type=value_type, default=None)
@@ -246,7 +250,8 @@ def main():
     summary, meta = run_federated(
         cfg, root=args.root, base_dir=args.base_dir, setting=args.setting,
         device_spec=args.device, clients=clients, overrides=overrides,
-        output_dir=args.output_dir)
+        output_dir=args.output_dir, resume=args.resume,
+        checkpoint_every=args.checkpoint_every)
 
     print_test_report(summary, meta)
     directory = args.output_dir or cfg.get("output_dir") or os.path.join("outputs", "federated")
