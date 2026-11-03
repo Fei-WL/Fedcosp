@@ -1,0 +1,58 @@
+========================================================================
+FedCoSP：算法 local_only，轮次上限 100，参与率 1.00，客户端 14 个
+共享参数 98690 个（['coarse_head.bias', 'coarse_head.weight', 'shared_projection.bias', 'shared_projection.weight']），私有参数 132356 个（逐客户端保留）
+选择指标 client_macro_f1，早停 patience=15（min_rounds=20，判停指标 client_macro_roc_auc）
+[resume] 从 outputs/confirm/f0a_prime/latest.pt 继续，已完成 85 轮，从第 85 轮接着跑
+[round 85] 参与者 14/14  训练样本 35760  train_loss 0.2147  client_macro_f1 0.8987
+           各客户端 VAL fine macro-F1: Client1=0.9287, Client10=0.7615, Client11=0.9625, Client12=0.9585, Client13=0.7993, Client14=0.6828, Client2=0.9604, Client3=0.9583, Client4=0.9588, Client5=0.9645, Client6=0.9766, Client7=0.9625, Client8=0.9704, Client9=0.7363
+           原型库：已初始化 slot 4  非空 slot [0, 1, 2, 3]  最大两两余弦 0.7825  slot_share 0.308
+[round 86] 参与者 14/14  训练样本 35760  train_loss 0.2119  client_macro_f1 0.8966
+           各客户端 VAL fine macro-F1: Client1=0.9157, Client10=0.7556, Client11=0.9637, Client12=0.9483, Client13=0.8209, Client14=0.6942, Client2=0.9460, Client3=0.9589, Client4=0.9574, Client5=0.9672, Client6=0.9723, Client7=0.9604, Client8=0.9666, Client9=0.7256
+           原型库：已初始化 slot 4  非空 slot [0, 1, 2, 3]  最大两两余弦 0.7830  slot_share 0.308
+[round 87] 参与者 14/14  训练样本 35760  train_loss 0.2102  client_macro_f1 0.9012  <- best
+           各客户端 VAL fine macro-F1: Client1=0.9295, Client10=0.7616, Client11=0.9636, Client12=0.9500, Client13=0.8223, Client14=0.6893, Client2=0.9656, Client3=0.9624, Client4=0.9667, Client5=0.9657, Client6=0.9802, Client7=0.9608, Client8=0.9686, Client9=0.7307
+           原型库：已初始化 slot 4  非空 slot [0, 1, 2, 3]  最大两两余弦 0.7842  slot_share 0.309
+[round 88] 参与者 14/14  训练样本 35760  train_loss 0.2097  client_macro_f1 0.8982
+           各客户端 VAL fine macro-F1: Client1=0.9326, Client10=0.7747, Client11=0.9649, Client12=0.9483, Client13=0.7883, Client14=0.6966, Client2=0.9593, Client3=0.9600, Client4=0.9643, Client5=0.9564, Client6=0.9746, Client7=0.9662, Client8=0.9665, Client9=0.7226
+           原型库：已初始化 slot 4  非空 slot [0, 1, 2, 3]  最大两两余弦 0.7859  slot_share 0.309
+[round 89] 参与者 14/14  训练样本 35760  train_loss 0.2077  client_macro_f1 0.9019  <- best
+           各客户端 VAL fine macro-F1: Client1=0.9274, Client10=0.7650, Client11=0.9624, Client12=0.9609, Client13=0.8214, Client14=0.6980, Client2=0.9606, Client3=0.9750, Client4=0.9616, Client5=0.9642, Client6=0.9704, Client7=0.9633, Client8=0.9683, Client9=0.7280
+           原型库：已初始化 slot 4  非空 slot [0, 1, 2, 3]  最大两两余弦 0.7877  slot_share 0.309
+[checkpoint] 已写断点 outputs/confirm/f0a_prime/latest.pt（第 89 轮）
+[round 90] 参与者 14/14  训练样本 35760  train_loss 0.2053  client_macro_f1 0.9011
+           各客户端 VAL fine macro-F1: Client1=0.9239, Client10=0.7443, Client11=0.9549, Client12=0.9584, Client13=0.8245, Client14=0.6796, Client2=0.9765, Client3=0.9838, Client4=0.9648, Client5=0.9638, Client6=0.9784, Client7=0.9614, Client8=0.9664, Client9=0.7355
+           原型库：已初始化 slot 4  非空 slot [0, 1, 2, 3]  最大两两余弦 0.7917  slot_share 0.310
+[round 91] 参与者 14/14  训练样本 35760  train_loss 0.2045  client_macro_f1 0.9016
+           各客户端 VAL fine macro-F1: Client1=0.9226, Client10=0.7466, Client11=0.9624, Client12=0.9549, Client13=0.8201, Client14=0.7054, Client2=0.9738, Client3=0.9651, Client4=0.9654, Client5=0.9660, Client6=0.9687, Client7=0.9677, Client8=0.9702, Client9=0.7330
+           原型库：已初始化 slot 4  非空 slot [0, 1, 2, 3]  最大两两余弦 0.7911  slot_share 0.310
+[round 92] 参与者 14/14  训练样本 35760  train_loss 0.2032  client_macro_f1 0.9042  <- best
+           各客户端 VAL fine macro-F1: Client1=0.9295, Client10=0.7669, Client11=0.9649, Client12=0.9572, Client13=0.8142, Client14=0.7061, Client2=0.9750, Client3=0.9690, Client4=0.9737, Client5=0.9643, Client6=0.9762, Client7=0.9694, Client8=0.9670, Client9=0.7250
+           原型库：已初始化 slot 4  非空 slot [0, 1, 2, 3]  最大两两余弦 0.7890  slot_share 0.310
+[round 93] 参与者 14/14  训练样本 35760  train_loss 0.2028  client_macro_f1 0.9018
+           各客户端 VAL fine macro-F1: Client1=0.9133, Client10=0.7657, Client11=0.9649, Client12=0.9598, Client13=0.8224, Client14=0.7090, Client2=0.9683, Client3=0.9517, Client4=0.9643, Client5=0.9711, Client6=0.9746, Client7=0.9661, Client8=0.9708, Client9=0.7229
+           原型库：已初始化 slot 4  非空 slot [0, 1, 2, 3]  最大两两余弦 0.7859  slot_share 0.310
+[round 94] 参与者 14/14  训练样本 35760  train_loss 0.2013  client_macro_f1 0.9068  <- best
+           各客户端 VAL fine macro-F1: Client1=0.9356, Client10=0.7773, Client11=0.9674, Client12=0.9597, Client13=0.8175, Client14=0.7021, Client2=0.9777, Client3=0.9789, Client4=0.9761, Client5=0.9659, Client6=0.9750, Client7=0.9711, Client8=0.9647, Client9=0.7263
+           原型库：已初始化 slot 4  非空 slot [0, 1, 2, 3]  最大两两余弦 0.7869  slot_share 0.310
+[checkpoint] 已写断点 outputs/confirm/f0a_prime/latest.pt（第 94 轮）
+[round 95] 参与者 14/14  训练样本 35760  train_loss 0.1988  client_macro_f1 0.9040
+           各客户端 VAL fine macro-F1: Client1=0.9192, Client10=0.7682, Client11=0.9637, Client12=0.9586, Client13=0.8236, Client14=0.6972, Client2=0.9702, Client3=0.9805, Client4=0.9635, Client5=0.9677, Client6=0.9767, Client7=0.9619, Client8=0.9746, Client9=0.7300
+           原型库：已初始化 slot 4  非空 slot [0, 1, 2, 3]  最大两两余弦 0.7872  slot_share 0.311
+[round 96] 参与者 14/14  训练样本 35760  train_loss 0.1974  client_macro_f1 0.9021
+           各客户端 VAL fine macro-F1: Client1=0.9251, Client10=0.7642, Client11=0.9675, Client12=0.9559, Client13=0.8101, Client14=0.7030, Client2=0.9726, Client3=0.9739, Client4=0.9518, Client5=0.9636, Client6=0.9747, Client7=0.9692, Client8=0.9704, Client9=0.7279
+           原型库：已初始化 slot 4  非空 slot [0, 1, 2, 3]  最大两两余弦 0.7895  slot_share 0.311
+[round 97] 参与者 14/14  训练样本 35760  train_loss 0.1956  client_macro_f1 0.9033
+           各客户端 VAL fine macro-F1: Client1=0.9267, Client10=0.7524, Client11=0.9673, Client12=0.9610, Client13=0.8192, Client14=0.7023, Client2=0.9632, Client3=0.9580, Client4=0.9787, Client5=0.9636, Client6=0.9728, Client7=0.9670, Client8=0.9764, Client9=0.7368
+           原型库：已初始化 slot 4  非空 slot [0, 1, 2, 3]  最大两两余弦 0.7901  slot_share 0.311
+[round 98] 参与者 14/14  训练样本 35760  train_loss 0.1933  client_macro_f1 0.9014
+           各客户端 VAL fine macro-F1: Client1=0.9337, Client10=0.7660, Client11=0.9601, Client12=0.9562, Client13=0.8170, Client14=0.6840, Client2=0.9546, Client3=0.9784, Client4=0.9679, Client5=0.9682, Client6=0.9780, Client7=0.9507, Client8=0.9730, Client9=0.7316
+           原型库：已初始化 slot 4  非空 slot [0, 1, 2, 3]  最大两两余弦 0.7896  slot_share 0.311
+[round 99] 参与者 14/14  训练样本 35760  train_loss 0.1941  client_macro_f1 0.9006
+           各客户端 VAL fine macro-F1: Client1=0.9275, Client10=0.7611, Client11=0.9612, Client12=0.9445, Client13=0.7984, Client14=0.7067, Client2=0.9714, Client3=0.9697, Client4=0.9706, Client5=0.9636, Client6=0.9684, Client7=0.9689, Client8=0.9669, Client9=0.7301
+           原型库：已初始化 slot 4  非空 slot [0, 1, 2, 3]  最大两两余弦 0.7878  slot_share 0.311
+[checkpoint] 已写断点 outputs/confirm/f0a_prime/latest.pt（第 99 轮）
+[checkpoint] 已写断点 outputs/confirm/f0a_prime/latest.pt（第 99 轮）
+[final] local_only：各客户端用自己最佳那一轮评估 TEST（轮次 79–97，中位 94）；fine client_macro_f1 客户端宏平均 0.8992，coarse macro-F1 0.5966
+产物目录        : /mnt/big_disk/wlfei/Project/FedCoSP/outputs/confirm/f0a_prime
+最佳 checkpoint : /mnt/big_disk/wlfei/Project/FedCoSP/outputs/confirm/f0a_prime/best.pt
+总耗时          : 1598.78s

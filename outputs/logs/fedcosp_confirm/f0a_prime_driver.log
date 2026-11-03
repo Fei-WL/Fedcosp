@@ -1,0 +1,20 @@
+[13:04:59] 第 1 次尝试：f0a_prime（断点 outputs/confirm/f0a_prime/latest.pt）
+scripts/fedcosp/02_run_resilient.sh: line 40: 3980241 Killed                  CUDA_VISIBLE_DEVICES="$GPU" TMPDIR="$TMP_ROOT" PYTHONIOENCODING=utf-8 "$PY" -u run_fedcosp.py --config "$CONFIG" --rounds "$ROUNDS" --seed "$SEED" --resume "$LATEST" --checkpoint-every "$CHECKPOINT_EVERY" --output-dir "$OUT" "${EXTRA[@]}" "$@" >> "$LOG" 2>&1
+[13:30:01] 第 1 次尝试异常退出（status=137），断点存在=yes，重试
+[13:30:16] 第 2 次尝试：f0a_prime（断点 outputs/confirm/f0a_prime/latest.pt）
+scripts/fedcosp/02_run_resilient.sh: line 40: 4143944 Killed                  CUDA_VISIBLE_DEVICES="$GPU" TMPDIR="$TMP_ROOT" PYTHONIOENCODING=utf-8 "$PY" -u run_fedcosp.py --config "$CONFIG" --rounds "$ROUNDS" --seed "$SEED" --resume "$LATEST" --checkpoint-every "$CHECKPOINT_EVERY" --output-dir "$OUT" "${EXTRA[@]}" "$@" >> "$LOG" 2>&1
+[14:00:01] 第 2 次尝试异常退出（status=137），断点存在=yes，重试
+[14:00:16] 第 3 次尝试：f0a_prime（断点 outputs/confirm/f0a_prime/latest.pt）
+scripts/fedcosp/02_run_resilient.sh: line 40: 141685 Killed                  CUDA_VISIBLE_DEVICES="$GPU" TMPDIR="$TMP_ROOT" PYTHONIOENCODING=utf-8 "$PY" -u run_fedcosp.py --config "$CONFIG" --rounds "$ROUNDS" --seed "$SEED" --resume "$LATEST" --checkpoint-every "$CHECKPOINT_EVERY" --output-dir "$OUT" "${EXTRA[@]}" "$@" >> "$LOG" 2>&1
+[14:30:01] 第 3 次尝试异常退出（status=137），断点存在=yes，重试
+[14:30:16] 第 4 次尝试：f0a_prime（断点 outputs/confirm/f0a_prime/latest.pt）
+scripts/fedcosp/02_run_resilient.sh: line 40: 332793 Killed                  CUDA_VISIBLE_DEVICES="$GPU" TMPDIR="$TMP_ROOT" PYTHONIOENCODING=utf-8 "$PY" -u run_fedcosp.py --config "$CONFIG" --rounds "$ROUNDS" --seed "$SEED" --resume "$LATEST" --checkpoint-every "$CHECKPOINT_EVERY" --output-dir "$OUT" "${EXTRA[@]}" "$@" >> "$LOG" 2>&1
+[15:00:01] 第 4 次尝试异常退出（status=137），断点存在=yes，重试
+[15:00:16] 第 5 次尝试：f0a_prime（断点 outputs/confirm/f0a_prime/latest.pt）
+scripts/fedcosp/02_run_resilient.sh: line 40: 523596 Killed                  CUDA_VISIBLE_DEVICES="$GPU" TMPDIR="$TMP_ROOT" PYTHONIOENCODING=utf-8 "$PY" -u run_fedcosp.py --config "$CONFIG" --rounds "$ROUNDS" --seed "$SEED" --resume "$LATEST" --checkpoint-every "$CHECKPOINT_EVERY" --output-dir "$OUT" "${EXTRA[@]}" "$@" >> "$LOG" 2>&1
+[15:30:01] 第 5 次尝试异常退出（status=137），断点存在=yes，重试
+[15:30:16] 第 6 次尝试：f0a_prime（断点 outputs/confirm/f0a_prime/latest.pt）
+scripts/fedcosp/02_run_resilient.sh: line 40: 711769 Killed                  CUDA_VISIBLE_DEVICES="$GPU" TMPDIR="$TMP_ROOT" PYTHONIOENCODING=utf-8 "$PY" -u run_fedcosp.py --config "$CONFIG" --rounds "$ROUNDS" --seed "$SEED" --resume "$LATEST" --checkpoint-every "$CHECKPOINT_EVERY" --output-dir "$OUT" "${EXTRA[@]}" "$@" >> "$LOG" 2>&1
+[16:00:02] 第 6 次尝试异常退出（status=137），断点存在=yes，重试
+[16:00:17] 第 7 次尝试：f0a_prime（断点 outputs/confirm/f0a_prime/latest.pt）
+[16:26:59] f0a_prime 正常结束（第 7 次尝试）
