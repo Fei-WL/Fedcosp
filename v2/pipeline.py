@@ -46,7 +46,7 @@ from v2.proto_module import (PrototypeBank, check_stat, class_means,  # noqa: E4
                              prototype_contrastive_loss, slot_stats_from_directions,
                              two_stage_directions)
 
-SHARED_PREFIXES = ("backbone.", "shared_projection.", "coarse_head.")
+SHARED_PREFIXES = ("backbone.", "shared_projection.", "coarse_head.", "prototype_head.")
 PRIVATE_PREFIXES = ("private_adapter.", "fine_head.")
 MODES = ("local_only", "shared_only", "full")
 
@@ -96,6 +96,10 @@ def split_state(model):
 def load_state(model, state):
     """只写入给定的键，其它键保持不动（用于只下发共享状态）。"""
     model.load_state_dict(state, strict=False)
+
+
+def _shared_names(model):
+    return set(name for name, _tensor in split_state(model)[0].items())
 
 
 def state_bytes(state):
@@ -150,9 +154,14 @@ class Client(object):
                                    weight_decay=self.weight_decay)
         raise ValueError("不支持的优化器 %r" % self.optimizer_name)
 
-    def train_round(self, weights, use_coarse, bank):
+    def train_round(self, weights, use_coarse, bank, reference_shared=None, fedprox_mu=0.0):
         self.model.train()
         optimizer = self._optimizer()
+        reference = None
+        if fedprox_mu > 0 and reference_shared is not None:
+            reference = dict((name, tensor.to(self.device))
+                             for name, tensor in reference_shared.items()
+                             if name in _shared_names(self.model))
         totals = {"loss": 0.0, "fine": 0.0, "coarse": 0.0, "pem": 0.0}
         seen, pem_batches, pem_skipped = 0, 0, 0
         for _epoch in range(self.local_epochs):
@@ -177,7 +186,9 @@ class Client(object):
 
                 if bank is not None:
                     # 注意：这里**不能** detach，原型项必须能把梯度传回共享投影/骨干
-                    means, ids, counts = class_means(outputs["shared_embedding"], target,
+                    proto_embedding = outputs.get("prototype_embedding",
+                                                  outputs["shared_embedding"])
+                    means, ids, counts = class_means(proto_embedding, target,
                                                      self.num_classes)
                     fault_rows = [row for row, cid in enumerate(ids)
                                   if int(cid) != self.normal_index]
@@ -198,6 +209,13 @@ class Client(object):
                     else:
                         pem_skipped += 1
 
+                if reference is not None:
+                    distance = loss.new_zeros(())
+                    for name, parameter in self.model.named_parameters():
+                        if name in reference:
+                            distance = distance + ((parameter - reference[name]) ** 2).sum()
+                    loss = loss + 0.5 * float(fedprox_mu) * distance
+
                 loss.backward()
                 optimizer.step()
                 totals["loss"] += float(loss.detach().item()) * int(target.shape[0])
@@ -215,7 +233,8 @@ class Client(object):
     def collect_stats(self, bank):
         """一次无梯度遍历，返回固定形状的上行统计量。"""
         self.model.eval()
-        sums = torch.zeros(self.num_classes, self.model.shared_dim, device=self.device)
+        proto_dim = getattr(self.model, "prototype_dim", self.model.shared_dim)
+        sums = torch.zeros(self.num_classes, proto_dim, device=self.device)
         counts = torch.zeros(self.num_classes, device=self.device)
         for step, batch in enumerate(self.loaders["train"]):
             if self.max_batches and step >= self.max_batches:
@@ -223,7 +242,10 @@ class Client(object):
             x, local_y, _semantic_y, mask = batch
             x = x.to(self.device, non_blocking=True)
             mask = mask.to(self.device, non_blocking=True)
-            shared, _private = self.model.embed(x, mask)
+            if hasattr(self.model, "embed_prototype"):
+                shared = self.model.embed_prototype(x, mask)
+            else:
+                shared, _private = self.model.embed(x, mask)
             labels = local_y.reshape(-1).long().to(self.device)
             sums.index_add_(0, labels, shared.detach())
             counts.index_add_(0, labels, torch.ones_like(labels, dtype=torch.float32))
@@ -279,6 +301,7 @@ class Server(object):
         self.selection_metric = str(evaluation.get("selection_metric", "client_macro_f1"))
         self.patience = int(evaluation.get("patience", 0) or 0)
         self.min_rounds = int(evaluation.get("min_rounds", 0) or 0)
+        self.fedprox_mu = float(federated.get("fedprox_mu", 0.0) or 0.0)
         self.global_shared = None
         self.best = None
         self.history = []
@@ -322,7 +345,9 @@ class Server(object):
                 if self.global_shared is not None:
                     load_state(client.model, self.global_shared)
                 results.append(client.train_round(weights, use_coarse,
-                                                  self.bank if use_pem else None))
+                                                  self.bank if use_pem else None,
+                                                  reference_shared=self.global_shared,
+                                                  fedprox_mu=self.fedprox_mu))
             if self.global_shared is not None:
                 weights_by_samples = [item["num_examples"] for item in results]
                 states = [split_state(self.clients[item["client_id"]].model)[0]
@@ -404,7 +429,9 @@ def build_experiment(cfg, base_dir=None, setting=None, clients=None, device_spec
     private_dim = int(params.get("private_dim", shared_dim))
     probe = FedCoSPNet(backbone, backbone_dim, fine_classes=len(first.class_names),
                        shared_dim=shared_dim, private_dim=private_dim,
-                       dropout=float(params.get("dropout", 0.0)), detach_fine=detach_fine)
+                       dropout=float(params.get("dropout", 0.0)), detach_fine=detach_fine,
+                       use_prototype_head=bool(params.get("use_prototype_head", False)),
+                       prototype_dim=params.get("prototype_dim"))
     client_models = {}
     for client_id in sorted(loaders):
         num_classes = len(loaders[client_id]["train"].dataset.class_names)
@@ -466,6 +493,10 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
            state_bytes(shared_state) / 1024.0))
     log("损失权重：%s" % json.dumps(weights, ensure_ascii=False))
     use_pem = bool(mode == "full" and pem)
+    log("原型头：%s   FedProx mu：%.4f"
+        % ("独立 prototype_head" if getattr(first_client.model, "use_prototype_head", False)
+           else "复用 shared_projection",
+           float(cfg.get("federated", {}).get("fedprox_mu", 0.0) or 0.0)))
     log("原型项：%s   fine 梯度回流共享分支：%s   BN 统计量共享：%s"
         % ("开" if use_pem else "关", "否" if detach_fine else "是",
            "是" if SHARE_BN_BUFFERS else "否（FedBN）"))
@@ -502,6 +533,9 @@ def main(argv=None):
     parser.add_argument("--sep", type=float, default=None)
     parser.add_argument("--balance", type=float, default=None)
     parser.add_argument("--slots", type=int, default=None)
+    parser.add_argument("--proto-head", action="store_true", help="原型模块读独立共享投影头")
+    parser.add_argument("--proto-dim", type=int, default=None)
+    parser.add_argument("--fedprox-mu", type=float, default=None)
     parser.add_argument("--learning-rate", type=float, default=None)
     parser.add_argument("--patience", type=int, default=None)
     parser.add_argument("--out", default=None)
@@ -532,6 +566,12 @@ def main(argv=None):
             weights_cfg[key] = float(value)
     if args.slots is not None:
         fedcosp["fault_slots"] = int(args.slots)
+    if args.proto_head:
+        cfg.setdefault("model", {}).setdefault("params", {})["use_prototype_head"] = True
+    if args.proto_dim is not None:
+        cfg.setdefault("model", {}).setdefault("params", {})["prototype_dim"] = int(args.proto_dim)
+    if args.fedprox_mu is not None:
+        cfg.setdefault("federated", {})["fedprox_mu"] = float(args.fedprox_mu)
     clients = [name.strip() for name in args.clients.split(",")] if args.clients else None
     out = args.out or os.path.join(cfg.get("output_dir", "outputs/v2"),
                                    "%s_seed%s" % (args.mode, args.seed or cfg.get("seed")))

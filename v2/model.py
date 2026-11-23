@@ -19,8 +19,13 @@ import torch.nn as nn
 
 class FedCoSPNet(nn.Module):
     def __init__(self, backbone, backbone_dim, fine_classes, shared_dim=128,
-                 private_dim=128, dropout=0.0, detach_fine=False):
+                 private_dim=128, dropout=0.0, detach_fine=False,
+                 use_prototype_head=False, prototype_dim=None):
         super(FedCoSPNet, self).__init__()
+        # use_prototype_head=True：原型模块读一个**独立**的共享投影头，而不是 fine head 也在用的
+        # shared_projection。动机：原型目标（coarse+align+sep+balance）与 fine 分类在同一个空间里
+        # 互相拉扯，实测 fine 掉点；把两者分开，模块只改自己的空间。
+        self.use_prototype_head = bool(use_prototype_head)
         # detach_fine=True：fine 损失不回传到共享主干/共享投影，共享分支只由共享语义训练。
         # 否则 fine 梯度会把共享主干拉成"本客户端专用特征"，跨来源聚合时互相破坏。
         self.detach_fine = bool(detach_fine)
@@ -38,6 +43,10 @@ class FedCoSPNet(nn.Module):
             nn.Linear(self.private_dim, self.private_dim),
         )
         self.fine_head = nn.Linear(self.shared_dim + self.private_dim, self.fine_classes)
+        if self.use_prototype_head:
+            proto_dim = int(prototype_dim or self.shared_dim)
+            self.prototype_head = nn.Linear(self.backbone_dim, proto_dim)
+            self.prototype_dim = proto_dim
 
     def forward(self, x_enc, mask=None):
         if x_enc.dim() != 3:
@@ -49,12 +58,21 @@ class FedCoSPNet(nn.Module):
         shared_side = shared.detach() if self.detach_fine else shared
         private = self.private_adapter(torch.cat([h_side, shared_side], dim=1))
         fine_logits = self.fine_head(torch.cat([shared_side, private], dim=1))
-        return {"shared_embedding": shared, "private_embedding": private,
-                "coarse_logits": coarse_logits, "fine_logits": fine_logits}
+        outputs = {"shared_embedding": shared, "private_embedding": private,
+                   "coarse_logits": coarse_logits, "fine_logits": fine_logits}
+        if self.use_prototype_head:
+            outputs["prototype_embedding"] = self.prototype_head(h)
+        return outputs
 
     def embed(self, x_enc, mask=None):
         outputs = self.forward(x_enc, mask)
         return outputs["shared_embedding"], outputs["private_embedding"]
+
+    def embed_prototype(self, x_enc, mask=None):
+        outputs = self.forward(x_enc, mask)
+        if self.use_prototype_head:
+            return outputs["prototype_embedding"]
+        return outputs["shared_embedding"]
 
     def train(self, mode=True):
         super(FedCoSPNet, self).train(mode)
