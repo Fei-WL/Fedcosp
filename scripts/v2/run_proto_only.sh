@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+﻿#!/usr/bin/env bash
 # 第四轮（关键转向）：把原型放到"它唯一能起作用"的设定——模型异构、只共享原型
 #
 # 依据：在同构主干 + 全类标注的设定里，共享主干已到 0.9500（local 0.9657），
@@ -18,7 +18,7 @@ mkdir -p "$TMPDIR" outputs/v2/protoonly
 
 CONFIG="${CONFIG:-configs/v2/balancedtrain_setting2.json}"
 SEED="${SEED:-3407}"
-ROUNDS=200
+ROUNDS=100
 
 run_one() {
   local name="$1"; local gpu="$2"; shift 2
