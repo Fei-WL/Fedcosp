@@ -1,0 +1,57 @@
+{
+  "_comment": "v2 联邦原型学习：TRAIN 类内+客户端间均衡（01BalancedTrain），VAL/TEST 用全量自然分布。评测用 macro-F1（按类等权），自然测试集的不平衡不偏向多数类，只增大样本量、降低方差。FedBN（BN 统计量不聚合）设为默认：朴素 FedAvg 平均 BN 统计会让少数来源彻底崩。",
+  "dataset": {
+    "root": "/home/fwl/Project/dataset/RotateBearing",
+    "base_dir": "01BalancedTrain",
+    "setting": "Setting2",
+    "mmap": true,
+    "root_env_override": "FEDCOSP_DATA_ROOT"
+  },
+  "task": {
+    "normal_local_index": 0
+  },
+  "model": {
+    "backbone": "smallcnn",
+    "params": {
+      "width": 24,
+      "backbone_out_dim": 128,
+      "shared_dim": 128,
+      "private_dim": 128,
+      "backbone_dropout": 0.0,
+      "dropout": 0.0
+    }
+  },
+  "fedcosp": {
+    "fault_slots": 4,
+    "assignment_temp": 0.1,
+    "prototype_init_seed": 0,
+    "share_bn_buffers": false,
+    "loss_weights": {
+      "coarse": 0.5,
+      "align": 0.1,
+      "sep": 0.1,
+      "balance": 0.05
+    }
+  },
+  "dataloader": {
+    "batch_size": 64,
+    "num_workers": 0,
+    "pin_memory": false,
+    "drop_last": false
+  },
+  "federated": {
+    "rounds": 100,
+    "local_epochs": 1,
+    "optimizer": "adam",
+    "learning_rate": 0.001,
+    "weight_decay": 0.0,
+    "max_batches": 0
+  },
+  "evaluation": {
+    "selection_metric": "client_macro_f1",
+    "patience": 20,
+    "min_rounds": 20
+  },
+  "output_dir": "outputs/v2/balancedtrain_setting2",
+  "seed": 3407
+}
