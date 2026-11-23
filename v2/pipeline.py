@@ -402,7 +402,7 @@ def build_experiment(cfg, base_dir=None, setting=None, clients=None, device_spec
 
 
 def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None,
-        rounds=None, out=None, seed=None):
+        rounds=None, out=None, seed=None, pem=True):
     if mode not in MODES:
         raise ValueError("mode 必须是 %s 之一，收到 %r" % (MODES, mode))
     if rounds is not None:
@@ -450,8 +450,10 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
            len(private_state), sum(t.numel() for t in private_state.values()),
            state_bytes(shared_state) / 1024.0))
     log("损失权重：%s" % json.dumps(weights, ensure_ascii=False))
+    use_pem = bool(mode == "full" and pem)
+    log("原型项：%s" % ("开" if use_pem else "关"))
     server = Server(client_objs, cfg, bank, log)
-    summary = server.fit(mode, weights, use_coarse=(mode == "full"), use_pem=(mode == "full"))
+    summary = server.fit(mode, weights, use_coarse=(mode == "full"), use_pem=use_pem)
     summary["config_effective"] = cfg
     summary["meta"] = {"mode": mode, "device": str(device), "shared_dim": shared_dim,
                        "client_fine_classes": dict((cid, client_objs[cid].num_classes)
@@ -480,6 +482,8 @@ def main(argv=None):
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--out", default=None)
+    parser.add_argument("--no-pem", action="store_true",
+                        help="full 模式但关闭原型项（用于分离 coarse 与 PEM 的贡献）")
     args = parser.parse_args(argv)
 
     cfg = load_config(args.config)
@@ -493,7 +497,7 @@ def main(argv=None):
                                    "%s_seed%s" % (args.mode, args.seed or cfg.get("seed")))
     summary = run(cfg, args.mode, device_spec=args.device, base_dir=args.base_dir,
                   setting=args.setting, clients=clients, rounds=args.rounds, out=out,
-                  seed=args.seed)
+                  seed=args.seed, pem=not args.no_pem)
     print("\n产物目录：%s" % os.path.abspath(out))
     print("TEST fine macro-F1=%.4f  worst=%.4f"
           % (summary["test_summary"]["client_macro_f1"],
