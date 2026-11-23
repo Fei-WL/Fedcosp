@@ -1,0 +1,56 @@
+{
+  "_comment": "v2 联邦原型学习（均衡派生 Setting2，01Balanced：类内均衡 + 客户端间总量均衡）。三种 mode 只差 --mode：local_only / shared_only / full。",
+  "dataset": {
+    "root": "/home/fwl/Project/dataset/RotateBearing",
+    "base_dir": "01Balanced",
+    "setting": "Setting2",
+    "mmap": true,
+    "root_env_override": "FEDCOSP_DATA_ROOT"
+  },
+  "task": {
+    "normal_local_index": 0
+  },
+  "model": {
+    "backbone": "smallcnn",
+    "params": {
+      "width": 24,
+      "backbone_out_dim": 128,
+      "shared_dim": 128,
+      "private_dim": 128,
+      "backbone_dropout": 0.0,
+      "dropout": 0.0
+    }
+  },
+  "fedcosp": {
+    "fault_slots": 4,
+    "assignment_temp": 0.1,
+    "prototype_init_seed": 0,
+    "loss_weights": {
+      "coarse": 0.5,
+      "align": 0.1,
+      "sep": 0.1,
+      "balance": 0.05
+    }
+  },
+  "dataloader": {
+    "batch_size": 64,
+    "num_workers": 0,
+    "pin_memory": false,
+    "drop_last": false
+  },
+  "federated": {
+    "rounds": 100,
+    "local_epochs": 1,
+    "optimizer": "adam",
+    "learning_rate": 0.001,
+    "weight_decay": 0.0,
+    "max_batches": 0
+  },
+  "evaluation": {
+    "selection_metric": "client_macro_f1",
+    "patience": 20,
+    "min_rounds": 20
+  },
+  "output_dir": "outputs/v2/balanced_setting2",
+  "seed": 3407
+}

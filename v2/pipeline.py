@@ -1,0 +1,505 @@
+"""v2 联邦流程：客户端 / 服务器 / 入口（三种 mode 共用同一份代码）。
+
+三种 mode（消融就是这个开关）：
+
+* ``local_only``：不聚合、无 coarse 损失、无原型项；
+* ``shared_only``：聚合共享状态（backbone + shared_projection + coarse_head），无 coarse 损失、
+  无原型项；
+* ``full``：聚合共享状态 + coarse 损失 + 原型对比项（align / sep / balance）。
+
+三个 mode 用**同一条选模规则**：按 VAL 的 ``client_macro_f1`` 选"全体客户端共用"的最佳轮次，
+恢复该轮所有客户端的共享+私有状态，再在 TEST 上评估一次。这修掉了 v1 里 local_only
+"逐客户端各选各的轮次"造成的不可比。
+
+上行契约（与 v1 相同、与本地 $K_i$ 无关）：共享状态 + ``fault_slot_sum [M,D]`` +
+``fault_slot_count [M]``。私有分支永不上行。
+
+用法::
+
+    python -m v2.pipeline --config configs/v2/balanced_setting2.json --mode full
+    python -m v2.pipeline --config ... --mode local_only --rounds 60 --out outputs/v2/xx
+"""
+
+import argparse
+import copy
+import json
+import os
+import sys
+import time
+
+import numpy as np
+import torch
+import torch.nn as nn
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from data_provider.federated_data import (build_client_loaders, load_config,  # noqa: E402
+                                          resolve_setting_dir)
+from federated.aggregation import fedavg  # noqa: E402
+from federated.metrics import (aggregate_client_metrics, binary_metrics,  # noqa: E402
+                               multiclass_metrics, per_client_key)
+from v2.backbones import build_backbone  # noqa: E402
+from v2.model import FedCoSPNet  # noqa: E402
+from v2.proto_module import (PrototypeBank, check_stat, class_means,  # noqa: E402
+                             prototype_contrastive_loss, slot_stats_from_directions,
+                             two_stage_directions)
+
+SHARED_PREFIXES = ("backbone.", "shared_projection.", "coarse_head.")
+PRIVATE_PREFIXES = ("private_adapter.", "fine_head.")
+MODES = ("local_only", "shared_only", "full")
+
+STATE_SIDES = {}
+
+
+def state_side(name):
+    if name in STATE_SIDES:
+        return STATE_SIDES[name]
+    side = None
+    for prefix in SHARED_PREFIXES:
+        if name.startswith(prefix):
+            side = "shared"
+            break
+    if side is None:
+        for prefix in PRIVATE_PREFIXES:
+            if name.startswith(prefix):
+                side = "private"
+                break
+    if side is None:
+        raise ValueError("参数 %r 没有归属：检查模块命名与 SHARED/PRIVATE_PREFIXES" % name)
+    STATE_SIDES[name] = side
+    return side
+
+
+def split_state(model):
+    """返回 ``(shared, private)`` 两个 CPU state dict（含 BN buffer）。"""
+    shared, private = {}, {}
+    for name, tensor in model.state_dict().items():
+        target = shared if state_side(name) == "shared" else private
+        target[name] = tensor.detach().cpu().clone()
+    return shared, private
+
+
+def load_state(model, state):
+    """只写入给定的键，其它键保持不动（用于只下发共享状态）。"""
+    model.load_state_dict(state, strict=False)
+
+
+def state_bytes(state):
+    return int(sum(tensor.numel() * tensor.element_size() for tensor in state.values()))
+
+
+def set_seed(seed):
+    if seed is None:
+        return
+    torch.manual_seed(int(seed))
+    np.random.seed(int(seed))
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(int(seed))
+
+
+def resolve_device(spec):
+    if spec == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    return torch.device(spec)
+
+
+# ---------------------------------------------------------------------------------- 客户端
+class Client(object):
+    def __init__(self, client_id, model, loaders, device, normal_index, cfg):
+        self.client_id = client_id
+        self.model = model.to(device)
+        self.loaders = loaders
+        self.device = device
+        self.normal_index = int(normal_index)
+        self.num_classes = len(loaders["train"].dataset.class_names)
+        self.class_names = loaders["train"].dataset.class_names
+        federated = cfg.get("federated", {})
+        self.local_epochs = int(federated.get("local_epochs", 1))
+        self.max_batches = int(federated.get("max_batches", 0) or 0)
+        self.optimizer_name = str(federated.get("optimizer", "adam")).lower()
+        self.learning_rate = float(federated.get("learning_rate", 0.001))
+        self.weight_decay = float(federated.get("weight_decay", 0.0))
+        self.num_examples = len(loaders["train"].dataset)
+
+    def _optimizer(self):
+        parameters = [p for p in self.model.parameters() if p.requires_grad]
+        if not parameters:
+            raise ValueError("%s 没有可训练参数" % self.client_id)
+        if self.optimizer_name == "adam":
+            return torch.optim.Adam(parameters, lr=self.learning_rate,
+                                    weight_decay=self.weight_decay)
+        if self.optimizer_name == "adamw":
+            return torch.optim.AdamW(parameters, lr=self.learning_rate,
+                                     weight_decay=self.weight_decay)
+        if self.optimizer_name == "sgd":
+            return torch.optim.SGD(parameters, lr=self.learning_rate, momentum=0.9,
+                                   weight_decay=self.weight_decay)
+        raise ValueError("不支持的优化器 %r" % self.optimizer_name)
+
+    def train_round(self, weights, use_coarse, bank):
+        self.model.train()
+        optimizer = self._optimizer()
+        totals = {"loss": 0.0, "fine": 0.0, "coarse": 0.0, "pem": 0.0}
+        seen, pem_batches, pem_skipped = 0, 0, 0
+        for _epoch in range(self.local_epochs):
+            for step, batch in enumerate(self.loaders["train"]):
+                if self.max_batches and step >= self.max_batches:
+                    break
+                x, local_y, semantic_y, mask = batch
+                x = x.to(self.device, non_blocking=True)
+                mask = mask.to(self.device, non_blocking=True)
+                target = local_y.reshape(-1).long().to(self.device)
+                coarse_target = semantic_y.reshape(-1).long().to(self.device)
+
+                optimizer.zero_grad()
+                outputs = self.model(x, mask)
+                loss = nn.functional.cross_entropy(outputs["fine_logits"], target)
+                totals["fine"] += float(loss.detach().item()) * int(target.shape[0])
+                if use_coarse and weights["coarse"] > 0:
+                    coarse_loss = nn.functional.cross_entropy(outputs["coarse_logits"],
+                                                              coarse_target)
+                    loss = loss + float(weights["coarse"]) * coarse_loss
+                    totals["coarse"] += float(coarse_loss.detach().item()) * int(target.shape[0])
+
+                if bank is not None:
+                    # 注意：这里**不能** detach，原型项必须能把梯度传回共享投影/骨干
+                    means, ids, counts = class_means(outputs["shared_embedding"], target,
+                                                     self.num_classes)
+                    fault_rows = [row for row, cid in enumerate(ids)
+                                  if int(cid) != self.normal_index]
+                    normal_present = int(self.normal_index) in ids
+                    if normal_present and len(fault_rows) >= 2:
+                        try:
+                            directions, _fids, fault_counts, _info = two_stage_directions(
+                                means, ids, counts, self.normal_index, fault_center=True)
+                            pem, _parts = prototype_contrastive_loss(
+                                directions, fault_counts, bank,
+                                lam_align=weights["align"], lam_sep=weights["sep"],
+                                lam_balance=weights["balance"])
+                            loss = loss + pem
+                            pem_batches += 1
+                            totals["pem"] += float(pem.detach().item())
+                        except ValueError:
+                            pem_skipped += 1
+                    else:
+                        pem_skipped += 1
+
+                loss.backward()
+                optimizer.step()
+                totals["loss"] += float(loss.detach().item()) * int(target.shape[0])
+                seen += int(target.shape[0])
+        if seen == 0:
+            raise RuntimeError("%s 本轮没有训练样本" % self.client_id)
+        return {"client_id": self.client_id, "num_examples": self.num_examples,
+                "trained_samples": seen, "pem_batches": pem_batches,
+                "pem_skipped": pem_skipped,
+                "loss": totals["loss"] / seen, "fine": totals["fine"] / seen,
+                "coarse": totals["coarse"] / seen,
+                "pem": totals["pem"] / max(1, pem_batches)}
+
+    @torch.no_grad()
+    def collect_stats(self, bank):
+        """一次无梯度遍历，返回固定形状的上行统计量。"""
+        self.model.eval()
+        sums = torch.zeros(self.num_classes, self.model.shared_dim, device=self.device)
+        counts = torch.zeros(self.num_classes, device=self.device)
+        for step, batch in enumerate(self.loaders["train"]):
+            if self.max_batches and step >= self.max_batches:
+                break
+            x, local_y, _semantic_y, mask = batch
+            x = x.to(self.device, non_blocking=True)
+            mask = mask.to(self.device, non_blocking=True)
+            shared, _private = self.model.embed(x, mask)
+            labels = local_y.reshape(-1).long().to(self.device)
+            sums.index_add_(0, labels, shared.detach())
+            counts.index_add_(0, labels, torch.ones_like(labels, dtype=torch.float32))
+        present = [index for index in range(self.num_classes) if float(counts[index]) > 0]
+        means = torch.stack([sums[index] / counts[index] for index in present], dim=0)
+        directions, _ids, fault_counts, _info = two_stage_directions(
+            means, present, torch.stack([counts[index] for index in present]),
+            self.normal_index, fault_center=True)
+        stats = slot_stats_from_directions(directions, fault_counts, bank)
+        check_stat(stats, bank)
+        return stats
+
+    @torch.no_grad()
+    def evaluate(self, split):
+        self.model.eval()
+        fine_labels, fine_probabilities = [], []
+        coarse_labels, coarse_probabilities = [], []
+        total_loss, total = 0.0, 0
+        for batch in self.loaders[split]:
+            x, local_y, semantic_y, mask = batch
+            x = x.to(self.device, non_blocking=True)
+            mask = mask.to(self.device, non_blocking=True)
+            target = local_y.reshape(-1).long().to(self.device)
+            outputs = self.model(x, mask)
+            loss = nn.functional.cross_entropy(outputs["fine_logits"], target)
+            total_loss += float(loss.detach().item()) * int(target.shape[0])
+            total += int(target.shape[0])
+            fine_labels.append(target.detach().cpu().numpy())
+            fine_probabilities.append(torch.softmax(outputs["fine_logits"], dim=1)
+                                      .detach().cpu().numpy())
+            coarse_labels.append(semantic_y.reshape(-1).long().numpy())
+            coarse_probabilities.append(torch.softmax(outputs["coarse_logits"], dim=1)[:, 1]
+                                        .detach().cpu().numpy())
+        fine = multiclass_metrics(np.concatenate(fine_labels),
+                                  np.concatenate(fine_probabilities),
+                                  class_names=self.class_names)
+        coarse = binary_metrics(np.concatenate(coarse_labels),
+                                np.concatenate(coarse_probabilities))
+        fine["loss"] = total_loss / max(1, total)
+        return {"metrics": fine, "coarse": coarse}
+
+
+# ---------------------------------------------------------------------------------- 服务器
+class Server(object):
+    def __init__(self, clients, cfg, bank, log):
+        self.clients = clients
+        self.cfg = cfg
+        self.bank = bank
+        self.log = log
+        federated = cfg.get("federated", {})
+        self.rounds = int(federated.get("rounds", 100))
+        evaluation = cfg.get("evaluation", {})
+        self.selection_metric = str(evaluation.get("selection_metric", "client_macro_f1"))
+        self.patience = int(evaluation.get("patience", 0) or 0)
+        self.min_rounds = int(evaluation.get("min_rounds", 0) or 0)
+        self.global_shared = None
+        self.best = None
+        self.history = []
+        self.rounds_without_improvement = 0
+
+    def summarize(self, split):
+        per_client, coarse = {}, {}
+        for client_id in sorted(self.clients):
+            result = self.clients[client_id].evaluate(split)
+            per_client[client_id] = result["metrics"]
+            coarse[client_id] = result["coarse"]
+        return (per_client, aggregate_client_metrics(per_client), coarse,
+                aggregate_client_metrics(coarse))
+
+    def snapshot(self):
+        """全体客户端的完整状态（共享+私有）+ 原型库。三个 mode 通用。"""
+        states = {}
+        for client_id, client in sorted(self.clients.items()):
+            shared, private = split_state(client.model)
+            states[client_id] = {"shared": shared, "private": private}
+        return {"clients": states, "bank": copy.deepcopy(self.bank.state_dict())
+                if self.bank is not None else None}
+
+    def restore(self, snapshot):
+        # local_only 下共享侧也是各客户端自己训的，所以两侧都必须逐客户端恢复
+        for client_id, state in snapshot["clients"].items():
+            load_state(self.clients[client_id].model, state["shared"])
+            load_state(self.clients[client_id].model, state["private"])
+        if snapshot["bank"] is not None:
+            self.bank.load_state_dict(snapshot["bank"])
+
+    def fit(self, mode, weights, use_coarse, use_pem):
+        selected = sorted(self.clients)
+        if mode != "local_only":
+            self.global_shared = split_state(self.clients[selected[0]].model)[0]
+        for round_idx in range(self.rounds):
+            started = time.time()
+            results = []
+            for client_id in selected:
+                client = self.clients[client_id]
+                if self.global_shared is not None:
+                    load_state(client.model, self.global_shared)
+                results.append(client.train_round(weights, use_coarse,
+                                                  self.bank if use_pem else None))
+            if self.global_shared is not None:
+                weights_by_samples = [item["num_examples"] for item in results]
+                states = [split_state(self.clients[item["client_id"]].model)[0]
+                          for item in results]
+                self.global_shared = fedavg(states, weights_by_samples)
+                for client_id in selected:
+                    load_state(self.clients[client_id].model, self.global_shared)
+            bank_report = None
+            if use_pem:
+                stats_list = [self.clients[cid].collect_stats(self.bank) for cid in selected]
+                bank_report = self.bank.update_from_stats(stats_list, mode="statistical")
+
+            per_client, summary, _coarse, coarse_summary = self.summarize("val")
+            metric = float(summary[self.selection_metric])
+            improved = self.best is None or metric > self.best["val"]
+            if improved:
+                self.best = {"round": round_idx, "val": metric, "state": self.snapshot()}
+                self.rounds_without_improvement = 0
+            else:
+                self.rounds_without_improvement += 1
+            train_loss = sum(item["loss"] * item["trained_samples"] for item in results) \
+                / max(1, sum(item["trained_samples"] for item in results))
+            record = {"round": round_idx, "train_loss": train_loss, "val": summary,
+                      "val_per_client": per_client,
+                      "bank": bank_report["diagnostics"] if bank_report else None,
+                      "seconds": round(time.time() - started, 2)}
+            self.history.append(record)
+            self.log("[r%3d] loss=%.4f  VAL fine=%.4f  coarse=%.4f  %.1fs%s"
+                     % (round_idx, train_loss, metric,
+                        float(coarse_summary[self.selection_metric]), record["seconds"],
+                        "  <- best" if improved else ""))
+            if bank_report:
+                diag = bank_report["diagnostics"]
+                self.log("      bank: max_cos=%s eff_rank=%.2f slot_share=%s margin=%.2f "
+                         "restarted=%s"
+                         % ("n/a" if diag["max_pairwise_cosine"] is None
+                            else "%+.3f" % diag["max_pairwise_cosine"],
+                            diag["effective_rank"],
+                            "n/a" if diag["slot_share"] is None else "%.2f" % diag["slot_share"],
+                            diag["margin"], bank_report.get("restarted_slots")))
+            if self.patience > 0 and round_idx >= self.min_rounds \
+                    and self.rounds_without_improvement >= self.patience:
+                self.log("[early-stop] 第 %d 轮后停止（连续 %d 轮无提升）"
+                         % (round_idx, self.rounds_without_improvement))
+                break
+
+        self.restore(self.best["state"])
+        per_client, summary, coarse, coarse_summary = self.summarize("test")
+        self.log("=" * 78)
+        self.log("TEST（best round %d）：fine %s=%.4f  worst=%.4f(%s)  coarse=%.4f"
+                 % (self.best["round"], self.selection_metric, summary["client_macro_f1"],
+                    summary["worst_client_f1"], summary["worst_client_id_f1"],
+                    coarse_summary["client_macro_f1"]))
+        return {"mode": mode, "rounds_run": len(self.history), "best_round": self.best["round"],
+                "best_val": self.best["val"], "test_per_client": per_client,
+                "test_summary": summary, "test_coarse_per_client": coarse,
+                "test_coarse_summary": coarse_summary, "history": self.history,
+                "bank_summary": self.bank.public_summary() if use_pem else None,
+                "num_examples": dict((cid, self.clients[cid].num_examples) for cid in selected)}
+
+
+# ---------------------------------------------------------------------------------- 装配
+def build_experiment(cfg, base_dir=None, setting=None, clients=None, device_spec="auto"):
+    loaders = build_client_loaders(cfg, base_dir=base_dir, setting=setting, clients=clients)
+    device = resolve_device(device_spec)
+    first = loaders[sorted(loaders)[0]]["train"].dataset
+    model_cfg = cfg.get("model", {})
+    params = dict(model_cfg.get("params", {}))
+    backbone = build_backbone(
+        model_cfg.get("backbone", "smallcnn"),
+        width=int(params.get("width", 24)),
+        out_dim=int(params.get("backbone_out_dim", 128)),
+        dropout=float(params.get("backbone_dropout", 0.0)))
+    with torch.no_grad():
+        backbone_dim = int(backbone(torch.zeros(2, first.sequence_length,
+                                                first.num_features)).shape[1])
+    shared_dim = int(params.get("shared_dim", 128))
+    private_dim = int(params.get("private_dim", shared_dim))
+    probe = FedCoSPNet(backbone, backbone_dim, fine_classes=len(first.class_names),
+                       shared_dim=shared_dim, private_dim=private_dim,
+                       dropout=float(params.get("dropout", 0.0)))
+    client_models = {}
+    for client_id in sorted(loaders):
+        num_classes = len(loaders[client_id]["train"].dataset.class_names)
+        model = copy.deepcopy(probe)
+        model.fine_head = nn.Linear(shared_dim + private_dim, num_classes)
+        client_models[client_id] = model
+    return loaders, client_models, device, shared_dim
+
+
+def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None,
+        rounds=None, out=None, seed=None):
+    if mode not in MODES:
+        raise ValueError("mode 必须是 %s 之一，收到 %r" % (MODES, mode))
+    if rounds is not None:
+        cfg.setdefault("federated", {})["rounds"] = int(rounds)
+    if seed is not None:
+        cfg["seed"] = int(seed)
+    set_seed(cfg.get("seed"))
+
+    lines = []
+
+    def log(message):
+        print(message, flush=True)
+        lines.append(str(message))
+
+    loaders, client_models, device, shared_dim = build_experiment(
+        cfg, base_dir=base_dir, setting=setting, clients=clients, device_spec=device_spec)
+    normal_index = int(cfg.get("task", {}).get("normal_local_index", 0))
+    client_objs = dict((client_id, Client(client_id, client_models[client_id],
+                                          loaders[client_id], device, normal_index, cfg))
+                       for client_id in sorted(loaders))
+
+    fedcosp = cfg.get("fedcosp", {})
+    weights = {"coarse": 0.0, "align": 0.0, "sep": 0.0, "balance": 0.0}
+    if mode == "full":
+        raw = dict(fedcosp.get("loss_weights", {}))
+        for key in weights:
+            weights[key] = float(raw.get(key, 0.0))
+    bank = None
+    if mode == "full":
+        bank = PrototypeBank(shared_dim, int(fedcosp.get("fault_slots", 4)),
+                             assignment_temp=float(fedcosp.get("assignment_temp", 0.1)),
+                             seed=int(fedcosp.get("prototype_init_seed", 0)))
+    first_client = client_objs[sorted(client_objs)[0]]
+    shared_state, private_state = split_state(first_client.model)
+    log("=" * 78)
+    log("v2 联邦：mode=%s  客户端=%d  骨干=%s(width=%s, out=%s)"
+        % (mode, len(client_objs), cfg.get("model", {}).get("backbone", "smallcnn"),
+           cfg.get("model", {}).get("params", {}).get("width", 24),
+           cfg.get("model", {}).get("params", {}).get("backbone_out_dim", 128)))
+    log("数据：%s" % resolve_setting_dir(cfg, base_dir=base_dir, setting=setting))
+    log("每客户端 TRAIN 样本：%s" % ", ".join("%s=%d" % (cid, client_objs[cid].num_examples)
+                                            for cid in sorted(client_objs)))
+    log("共享参数张量 %d 个 / %d 个数值；私有 %d 个 / %d 个数值；共享上行 %.1f KB"
+        % (len(shared_state), sum(t.numel() for t in shared_state.values()),
+           len(private_state), sum(t.numel() for t in private_state.values()),
+           state_bytes(shared_state) / 1024.0))
+    log("损失权重：%s" % json.dumps(weights, ensure_ascii=False))
+    server = Server(client_objs, cfg, bank, log)
+    summary = server.fit(mode, weights, use_coarse=(mode == "full"), use_pem=(mode == "full"))
+    summary["config_effective"] = cfg
+    summary["meta"] = {"mode": mode, "device": str(device), "shared_dim": shared_dim,
+                       "client_fine_classes": dict((cid, client_objs[cid].num_classes)
+                                                   for cid in sorted(client_objs))}
+    if out:
+        os.makedirs(out, exist_ok=True)
+        with open(os.path.join(out, "summary.json"), "w", encoding="utf-8") as handle:
+            json.dump(summary, handle, ensure_ascii=False, indent=2)
+        with open(os.path.join(out, "config_effective.json"), "w", encoding="utf-8") as handle:
+            json.dump(cfg, handle, ensure_ascii=False, indent=2)
+        with open(os.path.join(out, "run.log"), "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+    return summary
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="v2 联邦原型学习（三模式）")
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--mode", default="full", choices=MODES)
+    parser.add_argument("--base-dir", default=None)
+    parser.add_argument("--setting", default=None)
+    parser.add_argument("--clients", default=None)
+    parser.add_argument("--rounds", type=int, default=None)
+    parser.add_argument("--local-epochs", type=int, default=None)
+    parser.add_argument("--max-batches", type=int, default=None)
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--device", default="auto")
+    parser.add_argument("--out", default=None)
+    args = parser.parse_args(argv)
+
+    cfg = load_config(args.config)
+    federated = cfg.setdefault("federated", {})
+    if args.local_epochs is not None:
+        federated["local_epochs"] = int(args.local_epochs)
+    if args.max_batches is not None:
+        federated["max_batches"] = int(args.max_batches)
+    clients = [name.strip() for name in args.clients.split(",")] if args.clients else None
+    out = args.out or os.path.join(cfg.get("output_dir", "outputs/v2"),
+                                   "%s_seed%s" % (args.mode, args.seed or cfg.get("seed")))
+    summary = run(cfg, args.mode, device_spec=args.device, base_dir=args.base_dir,
+                  setting=args.setting, clients=clients, rounds=args.rounds, out=out,
+                  seed=args.seed)
+    print("\n产物目录：%s" % os.path.abspath(out))
+    print("TEST fine macro-F1=%.4f  worst=%.4f"
+          % (summary["test_summary"]["client_macro_f1"],
+             summary["test_summary"]["worst_client_f1"]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

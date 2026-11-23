@@ -585,14 +585,19 @@ def prototype_contrastive_loss(directions, counts, bank, lam_align=0.1, lam_sep=
     align = (weights * (1.0 - cosine)).sum()
 
     num_classes = normalized.shape[0]
+    # 注意：balance 必须是**带梯度**的张量，否则它只是给总损失加了一个常数，
+    # 既不会改变梯度也不会被优化（诊断里会看到它一直不动）。
     balance = directions.new_zeros(())
     if num_classes >= 2 and float(lam_balance) != 0.0:
         mass = assignment.mean(dim=0)
-        balance = 1.0 - _entropy(mass) / math.log(float(num_classes))
+        entropy = -(mass * mass.clamp_min(1e-12).log()).sum()
+        balance = 1.0 - entropy / math.log(float(num_classes))
 
     if num_classes >= 2:
         similarity = composed @ composed.t()
-        distance = torch.sqrt(torch.clamp(2.0 - 2.0 * similarity, min=0.0))
+        # sqrt 在 0 处梯度为 inf：两个类别的组合原型完全重合时（初始化阶段很常见）
+        # 会把 NaN 反传到整个模型。夹一个很小的正下界，保证梯度有限。
+        distance = torch.sqrt(torch.clamp(2.0 - 2.0 * similarity, min=1e-6))
         mask = ~torch.eye(distance.shape[0], dtype=torch.bool, device=distance.device)
         margin = float(bank.margin.item())
         hinge = F.relu(margin - distance[mask])
