@@ -481,6 +481,8 @@ def main(argv=None):
     parser.add_argument("--max-batches", type=int, default=None)
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--device", default="auto")
+    parser.add_argument("--learning-rate", type=float, default=None)
+    parser.add_argument("--patience", type=int, default=None)
     parser.add_argument("--out", default=None)
     parser.add_argument("--no-pem", action="store_true",
                         help="full 模式但关闭原型项（用于分离 coarse 与 PEM 的贡献）")
@@ -492,6 +494,10 @@ def main(argv=None):
         federated["local_epochs"] = int(args.local_epochs)
     if args.max_batches is not None:
         federated["max_batches"] = int(args.max_batches)
+    if args.learning_rate is not None:
+        federated["learning_rate"] = float(args.learning_rate)
+    if args.patience is not None:
+        cfg.setdefault("evaluation", {})["patience"] = int(args.patience)
     clients = [name.strip() for name in args.clients.split(",")] if args.clients else None
     out = args.out or os.path.join(cfg.get("output_dir", "outputs/v2"),
                                    "%s_seed%s" % (args.mode, args.seed or cfg.get("seed")))
