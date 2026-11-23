@@ -496,15 +496,73 @@ MOMENT，结论对"读出"是稳健的，但不能替代 P1。
 |---|---|---|---|
 | **P0 骨干标定** | B0/B1/B2/B3 四个骨干，local-only、100 轮、seed 3407 | ~1 GPU·h（小模型 CPU 亦可） | B0 不低于 B2；B1−B0 小于种子波动 |
 | **P0.5 离线读出诊断** ✅ 已完成（2026-11-23，A6000） | `scripts/analysis/diagnose_two_stage_readout.py`，在 `base_fed/best.pt`（第 99 轮）的 TRAIN 表征上比较三种读出 + 同一统计规则下的字典行为 | 0 GPU·h | **成立**：raw 0.9955 → stage1 0.9883 → stage2 0.2901；字典 raw 2 slot/有效秩 1.80 → stage2 4 slot/2.95。详见 §5.1，可进入 P0/P1 |
-| **P1 容量/共享归因（v2 架构）** | `local_only` / `shared_only` / `full` 三条，同骨干同预算，3 seeds | ~3 GPU·h | **`shared_only` ≥ `local_only`**；否则停止加模块，先查共享为何为负 |
+| **P1 容量/共享归因（v2 架构，均衡派生集）** | `local_only` / `shared_only` / `full` 三条，同骨干同预算，3 seeds；数据用 `01Balanced/Setting2`（§7.2） | ~3 GPU·h | **`shared_only` ≥ `local_only`**；否则停止加模块，先查共享为何为负 |
 | **P2 原型模块消融** | 无原型 / $M=K^F$ 统计均值 / +$\mathcal L_{align}$ / +$\mathcal L_{sep}$ / +$\mathcal L_{balance}$ / MOMENT 骨架对照 | ~4 GPU·h | 完整模块 ≥ `shared_only`，且诊断（eff_rank、fidelity、slot_share）指向机制而不是正则 |
 | **P3 有效性检验** | slot↔本地类列联表；对 source 的互信息；跨轮稳定性；留一客户端迁移 | ~2 GPU·h | slot 与故障语义的相关性显著高于与 source 的相关性 |
-| **P4 正式实验** | 两种 setting × 3 seeds × 主表 + 逐项消融 | ~30 GPU·h | 主结论可重复，且最差客户端不退步 |
+| **P4 正式实验（均衡集主表）** | 均衡派生集 × 3 seeds × 主表 + 逐项消融 + 多种子统计 | ~30 GPU·h | 主结论可重复，且最差客户端不退步 |
+| **P4b 不均衡对照（后续）** | 原始 `00Base/Setting2`（不均衡）× 3 seeds，只回答"均衡结论能否迁移" | ~6 GPU·h | 主结论方向一致；不一致时作为边界条件写入论文 |
 
 关于 11-23 笔记的"无标签数据 / 自监督扩展"：**放到 P4 之后再谈**。当前连"有 fine 标签时
 共享是否为正"都还没有证据，先做无标签扩展会把问题变成两个未知数。
 
-### 7.1 与 v1 实验的可比性
+### 7.1 现有管线与 v2 接线缺口
+
+**数据层**：``<root>/<base_dir>/<Setting>/ClientN/{desc.json, TRAIN/VAL/TEST_{inputs,labels,ids}.npy}``；
+窗口 ``[N,1024,1]``，本地标签 0 = 健康、其余折叠为 fault；划分是"先在原始记录上按时间 70/20/10
+切分、再各自切窗"（``DATASET_AUDIT_ROTATEBEARING.md``）。
+
+**配置层**：单个 JSON（dataset / task / model / fedcosp / dataloader / federated / evaluation /
+output_dir / seed），命令行 ``--set a.b=c`` 可覆盖任意叶子；运行后把实际生效的配置写成
+``config_effective.json``。
+
+**入口与一轮流程**：``run_fedcosp.py`` → ``exp/exp_fedcosp.py:run_fedcosp`` → ``build_fedcosp_experiment``
+（loaders → 逐客户端语义投影 → 每客户端一份模型 → prototpye bank → server）→ ``server.fit()``：
+服务器下发共享状态与原型库 → 客户端本地训练 → 上行共享状态 + 固定形状统计量 → FedAvg 聚合 +
+原型库更新 → VAL 选模/早停。**私有分支永不上行**。
+
+**产物**：``summary.json`` / ``rounds.json`` / ``run.log`` / ``config_effective.json`` /
+``best.pt``（权重不入 git）。**分析脚本**：``summarize_confirm.py``、``sweep_status.py``、
+``diagnose_shared_space.py``、``diagnose_two_stage_readout.py``（P0.5）。**驱动脚本**：
+``scripts/fedcosp/{00_sweep,01_confirm,02_run_resilient}.sh`` + ``configs/fedcosp/host_4090.env``。
+
+**v1 的好处**：端到端可用，已有 4 个 run 产物；断点续跑、选模口径、异构私有头都已验证。
+**v1 的问题**：六项损失 + 坍塌守卫 + 原始类均值读出的耦合太重（§1）。**v2 的缺口**：目前只有
+``v2/`` 的骨干与原型模块 + 探针，**还没有接线**成可跑的联邦流程，缺 ``model.py`` / ``client.py`` /
+``server.py`` / ``round.py`` / 入口 / 契约测试（约 700 行）。接线时保持上述数据、配置、产物约定不变，
+只换内部实现，这样 P0/P1 的产物仍可用现有分析脚本读。
+
+### 7.2 数据顺序：先均衡、后不均衡（2026-11-23 决定）
+
+**决定**：P0–P3 先在**类内均衡**的数据上做；不均衡设置放到后续（P4b 或独立一节）作为泛化/鲁棒性
+对照，不与主表混排。
+
+**但必须明确一个事实**：仓库和三台机器（本地 / A6000 / 4090）上只有
+``00Base/Setting1`` 与 ``00Base/Setting2``，**没有现成的"均衡 / 不均衡"两个 setting 目录**。
+实测每客户端 fine 类 TRAIN 计数（``E:\Code\RotateBearing\00Base``，与服务器同源）：
+
+| Setting | 均衡的客户端 | 明显不均衡的客户端 |
+|---|---|---|
+| Setting2（14 客户端，默认） | SEU 4 个（Client11–14）恰好 559×5 | CWRU Client1 276/548/548/962（3.49×）、Client5 276/412/411/819（2.97×）；PU Client9/10 约 2.0× |
+| Setting1（5 客户端） | SEU 2 个恰好 2798×5 | CWRU 2.0×，PU 2.0×（1747–3501） |
+
+所以"先均衡"需要**构造一个派生 setting**：只裁 TRAIN、VAL/TEST 原样保留（符合数据审计
+"不要重采样验证/测试"的要求），源 ``00Base`` 保持只读。脚本：
+``scripts/data/build_balanced_setting.py``（默认 dry-run，``--write`` 才落盘，写 ``01Balanced/Setting2``
+并生成 ``balance_manifest.json``）。两种口径的代价（已 dry-run 实测）：
+
+| 口径 | 规则 | Setting2 TRAIN | 保留 | 特点 |
+|---|---|---|---:|---|
+| ``per_client``（推荐） | 每客户端每类裁到**该客户端自己的**最小类计数 | 35,760 → **29,253** | 81.8% | 类内严格均衡；客户端总量保留自然差异（K=4/5 本就不同） |
+| ``global`` | 所有客户端每类统一裁到全局最小（276） | 35,760 → **17,112** | 47.9% | 客户端间也更接近，但 SEU 损失 ~51% 数据 |
+
+推荐 ``per_client``：$K=4$ 与 $K=5$ 的客户端不可能在"类内均衡"下同时做到总量相等，强行
+``global`` 只会让 SEU 数据减半。**均衡口径必须写进配置/清单，不能由 Normal/Fault 合并比例推断**
+（11-23 笔记的要求）；每次运行固定报告三条：逐客户端 fine 类计数、Normal/Fault 合并比例、客户端总量。
+
+**影响**：均衡派生集上的数字**不能与 v1 的 Setting2 结果直接比较**（样本集变了）。v1 的 4 个 run
+保留为"不均衡 Setting2 + v1 读出"的历史结果，只在需要说明动机时引用。
+
+### 7.3 与 v1 实验的可比性
 
 v1 的 S/C 阶段结论**不能**直接与 v2 数字并列（骨干、读出、损失项全变了）。v2 主表只需要
 两行历史对照：`f0a`（单线性头）与 `base_fed`（v1 完整方法，MOMENT），并注明"读出不同，
