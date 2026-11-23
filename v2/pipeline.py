@@ -373,7 +373,8 @@ class Server(object):
 
 
 # ---------------------------------------------------------------------------------- 装配
-def build_experiment(cfg, base_dir=None, setting=None, clients=None, device_spec="auto"):
+def build_experiment(cfg, base_dir=None, setting=None, clients=None, device_spec="auto",
+                     detach_fine=False):
     loaders = build_client_loaders(cfg, base_dir=base_dir, setting=setting, clients=clients)
     device = resolve_device(device_spec)
     first = loaders[sorted(loaders)[0]]["train"].dataset
@@ -391,7 +392,7 @@ def build_experiment(cfg, base_dir=None, setting=None, clients=None, device_spec
     private_dim = int(params.get("private_dim", shared_dim))
     probe = FedCoSPNet(backbone, backbone_dim, fine_classes=len(first.class_names),
                        shared_dim=shared_dim, private_dim=private_dim,
-                       dropout=float(params.get("dropout", 0.0)))
+                       dropout=float(params.get("dropout", 0.0)), detach_fine=detach_fine)
     client_models = {}
     for client_id in sorted(loaders):
         num_classes = len(loaders[client_id]["train"].dataset.class_names)
@@ -402,7 +403,7 @@ def build_experiment(cfg, base_dir=None, setting=None, clients=None, device_spec
 
 
 def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None,
-        rounds=None, out=None, seed=None, pem=True):
+        rounds=None, out=None, seed=None, pem=True, detach_fine=False):
     if mode not in MODES:
         raise ValueError("mode 必须是 %s 之一，收到 %r" % (MODES, mode))
     if rounds is not None:
@@ -418,7 +419,8 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
         lines.append(str(message))
 
     loaders, client_models, device, shared_dim = build_experiment(
-        cfg, base_dir=base_dir, setting=setting, clients=clients, device_spec=device_spec)
+        cfg, base_dir=base_dir, setting=setting, clients=clients, device_spec=device_spec,
+        detach_fine=detach_fine)
     normal_index = int(cfg.get("task", {}).get("normal_local_index", 0))
     client_objs = dict((client_id, Client(client_id, client_models[client_id],
                                           loaders[client_id], device, normal_index, cfg))
@@ -451,7 +453,8 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
            state_bytes(shared_state) / 1024.0))
     log("损失权重：%s" % json.dumps(weights, ensure_ascii=False))
     use_pem = bool(mode == "full" and pem)
-    log("原型项：%s" % ("开" if use_pem else "关"))
+    log("原型项：%s   fine 梯度回流共享分支：%s"
+        % ("开" if use_pem else "关", "否" if detach_fine else "是"))
     server = Server(client_objs, cfg, bank, log)
     summary = server.fit(mode, weights, use_coarse=(mode == "full"), use_pem=use_pem)
     summary["config_effective"] = cfg
@@ -484,6 +487,8 @@ def main(argv=None):
     parser.add_argument("--learning-rate", type=float, default=None)
     parser.add_argument("--patience", type=int, default=None)
     parser.add_argument("--out", default=None)
+    parser.add_argument("--detach-fine", action="store_true",
+                        help="fine 损失不回流共享主干（共享分支只由 coarse+原型训练）")
     parser.add_argument("--no-pem", action="store_true",
                         help="full 模式但关闭原型项（用于分离 coarse 与 PEM 的贡献）")
     args = parser.parse_args(argv)
@@ -503,7 +508,7 @@ def main(argv=None):
                                    "%s_seed%s" % (args.mode, args.seed or cfg.get("seed")))
     summary = run(cfg, args.mode, device_spec=args.device, base_dir=args.base_dir,
                   setting=args.setting, clients=clients, rounds=args.rounds, out=out,
-                  seed=args.seed, pem=not args.no_pem)
+                  seed=args.seed, pem=not args.no_pem, detach_fine=args.detach_fine)
     print("\n产物目录：%s" % os.path.abspath(out))
     print("TEST fine macro-F1=%.4f  worst=%.4f"
           % (summary["test_summary"]["client_macro_f1"],

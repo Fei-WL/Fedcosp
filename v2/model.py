@@ -19,8 +19,11 @@ import torch.nn as nn
 
 class FedCoSPNet(nn.Module):
     def __init__(self, backbone, backbone_dim, fine_classes, shared_dim=128,
-                 private_dim=128, dropout=0.0):
+                 private_dim=128, dropout=0.0, detach_fine=False):
         super(FedCoSPNet, self).__init__()
+        # detach_fine=True：fine 损失不回传到共享主干/共享投影，共享分支只由共享语义训练。
+        # 否则 fine 梯度会把共享主干拉成"本客户端专用特征"，跨来源聚合时互相破坏。
+        self.detach_fine = bool(detach_fine)
         self.backbone = backbone
         self.backbone_dim = int(backbone_dim)
         self.fine_classes = int(fine_classes)
@@ -42,8 +45,10 @@ class FedCoSPNet(nn.Module):
         h = self.backbone(x_enc, mask)
         shared = self.shared_projection(h)
         coarse_logits = self.coarse_head(shared)
-        private = self.private_adapter(torch.cat([h, shared], dim=1))
-        fine_logits = self.fine_head(torch.cat([shared, private], dim=1))
+        h_side = h.detach() if self.detach_fine else h
+        shared_side = shared.detach() if self.detach_fine else shared
+        private = self.private_adapter(torch.cat([h_side, shared_side], dim=1))
+        fine_logits = self.fine_head(torch.cat([shared_side, private], dim=1))
         return {"shared_embedding": shared, "private_embedding": private,
                 "coarse_logits": coarse_logits, "fine_logits": fine_logits}
 
