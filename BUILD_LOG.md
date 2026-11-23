@@ -1083,3 +1083,35 @@ A6000 上 `outputs/confirm/` 的未跟踪副本在 pull 前移到 `/home/fwl/pul
 **下一步**：以 FedBN 为默认，扫 PEM 权重（align/sep/balance）与 $M$；SEU 仍是最弱组（0.46–0.7）；
 之后补种子与不均衡迁移。**边界**：单种子、TEST 每类只 28–35 条，数字会抖。
 
+## v2 第二轮：评测口径改为 TRAIN 均衡 + VAL/TEST 自然（2026-11-23，A6000）
+
+**动机**：全均衡口径下 TEST 只有 1,960（每客户端 140、每类 28–35），单种子噪声大；
+且 28–35 条/类是"被 CWRU Client1 的正常类只有 38 条测试窗"卡住的上限。改用
+`01BalancedTrain`：**TRAIN 仍类内+客户端均衡**（15,400，每客户端 1,100），**VAL/TEST 用全量自然分布**
+（10,063 / 4,881）。理由：评测用 macro-F1，按类等权，自然测试集的不平衡不偏向多数类，只增大样本、
+降方差。数据由 `scripts/data/build_balanced_setting.py --splits train` 生成（204 MB），源未改动。
+
+**FedBN 定位**：把 BN running 统计量留在客户端（Li et al., ICLR 2021）**是已有工作，不是贡献**。
+在本项目里它是协议前提 + 基线行（`FedBN only`），并需 on/off 消融；方法描述必须写成
+"共享权重 + 本地归一化的主干"。首轮证据：不做 FedBN 时 shared_only 0.6679、worst client 0.0667
+（= 5 类下"全判一类"的 macro-F1，说明少数来源彻底退化），做 FedBN 后 0.9169。
+
+**结果**（seed 3407，FedBN 默认，配置 `configs/v2/balancedtrain_setting2.json`）：
+
+| run | best round | TEST fine | worst client | TEST coarse |
+|---|---:|---:|---:|---:|
+| local_only | 56 | **0.9657** | 0.8665 | 0.4203 |
+| shared_only | 64 | 0.9050 | 0.4434 | 0.4075 |
+| coarse_only（full --no-pem） | 99 | 0.9104 | 0.5426 | 0.8294 |
+| full | 83 | 0.9004 | 0.5500 | 0.8371 |
+
+两个评测口径下排序一致（local > coarse ≥ shared > full），数字移动 0.006–0.018：
+共享代价约 −0.061；coarse 近似中性（+0.005）；原型项 −0.010（噪声内）。
+`coarse_only` 的 best round = 99（撞 100 轮上限）→ 基线未收敛，第二轮迭代给到 200 轮。
+剩余弱点集中在 SEU：Client13/14（SEU gear）在 full 下 0.55/0.56；Client11 被 coarse+PEM 提到 0.849。
+8 个 CWRU 客户端在共享模式下仍接近 1.0（同源 + 占 8/14，主导聚合）。
+
+**正在跑（后台）**：`scripts/v2/run_sweep_pem.sh` → coarse 200 轮、原型权重减半、$M=3$ 三个 run。
+
+**产物**：`outputs/v2/suite_table_trainba.md`、`outputs/v2/suite_trainba_metrics.json`。
+

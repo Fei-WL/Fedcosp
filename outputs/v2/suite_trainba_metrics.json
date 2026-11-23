@@ -1,0 +1,102 @@
+{
+  "coarse_only_seed3407": {
+    "run": "coarse_only_seed3407",
+    "mode": "full",
+    "best_round": 99,
+    "val_f1": 0.9249,
+    "test_fine_f1": 0.9104,
+    "test_worst_f1": 0.5426,
+    "test_coarse_f1": 0.8294,
+    "per_client_f1": {
+      "Client1": 1.0,
+      "Client10": 0.9476,
+      "Client11": 0.7597,
+      "Client12": 0.9145,
+      "Client13": 0.8075,
+      "Client14": 0.5426,
+      "Client2": 0.9805,
+      "Client3": 1.0,
+      "Client4": 1.0,
+      "Client5": 1.0,
+      "Client6": 0.9816,
+      "Client7": 0.9888,
+      "Client8": 0.9815,
+      "Client9": 0.8408
+    }
+  },
+  "full_seed3407": {
+    "run": "full_seed3407",
+    "mode": "full",
+    "best_round": 83,
+    "val_f1": 0.9189,
+    "test_fine_f1": 0.9004,
+    "test_worst_f1": 0.55,
+    "test_coarse_f1": 0.8371,
+    "per_client_f1": {
+      "Client1": 0.9973,
+      "Client10": 0.9453,
+      "Client11": 0.8494,
+      "Client12": 0.9016,
+      "Client13": 0.55,
+      "Client14": 0.5641,
+      "Client2": 0.9946,
+      "Client3": 1.0,
+      "Client4": 0.9966,
+      "Client5": 0.9931,
+      "Client6": 0.9743,
+      "Client7": 0.9963,
+      "Client8": 0.9963,
+      "Client9": 0.8471
+    }
+  },
+  "local_only_seed3407": {
+    "run": "local_only_seed3407",
+    "mode": "local_only",
+    "best_round": 56,
+    "val_f1": 0.9678,
+    "test_fine_f1": 0.9657,
+    "test_worst_f1": 0.8665,
+    "test_coarse_f1": 0.4203,
+    "per_client_f1": {
+      "Client1": 0.9945,
+      "Client10": 0.8665,
+      "Client11": 0.9395,
+      "Client12": 0.9949,
+      "Client13": 0.9597,
+      "Client14": 0.9145,
+      "Client2": 0.9885,
+      "Client3": 0.9919,
+      "Client4": 1.0,
+      "Client5": 1.0,
+      "Client6": 1.0,
+      "Client7": 1.0,
+      "Client8": 0.9926,
+      "Client9": 0.8772
+    }
+  },
+  "shared_only_seed3407": {
+    "run": "shared_only_seed3407",
+    "mode": "shared_only",
+    "best_round": 64,
+    "val_f1": 0.9222,
+    "test_fine_f1": 0.905,
+    "test_worst_f1": 0.4434,
+    "test_coarse_f1": 0.4075,
+    "per_client_f1": {
+      "Client1": 0.9891,
+      "Client10": 0.9721,
+      "Client11": 0.6678,
+      "Client12": 0.9043,
+      "Client13": 0.8868,
+      "Client14": 0.4434,
+      "Client2": 1.0,
+      "Client3": 0.9919,
+      "Client4": 0.9946,
+      "Client5": 0.9886,
+      "Client6": 0.9963,
+      "Client7": 1.0,
+      "Client8": 0.989,
+      "Client9": 0.8462
+    }
+  }
+}
