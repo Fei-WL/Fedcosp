@@ -51,11 +51,23 @@ PRIVATE_PREFIXES = ("private_adapter.", "fine_head.")
 MODES = ("local_only", "shared_only", "full")
 
 STATE_SIDES = {}
+SHARE_BN_BUFFERS = True
+BN_SUFFIXES = ("running_mean", "running_var", "num_batches_tracked")
+
+
+def set_share_bn_buffers(value):
+    """FedBN 开关：False 时 BN 的 running 统计量留在本地，不参与聚合。"""
+    global SHARE_BN_BUFFERS
+    SHARE_BN_BUFFERS = bool(value)
+    STATE_SIDES.clear()
 
 
 def state_side(name):
     if name in STATE_SIDES:
         return STATE_SIDES[name]
+    if not SHARE_BN_BUFFERS and name.endswith(BN_SUFFIXES):
+        STATE_SIDES[name] = "private"
+        return "private"
     side = None
     for prefix in SHARED_PREFIXES:
         if name.startswith(prefix):
@@ -427,6 +439,7 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
                        for client_id in sorted(loaders))
 
     fedcosp = cfg.get("fedcosp", {})
+    set_share_bn_buffers(bool(fedcosp.get("share_bn_buffers", True)))
     weights = {"coarse": 0.0, "align": 0.0, "sep": 0.0, "balance": 0.0}
     if mode == "full":
         raw = dict(fedcosp.get("loss_weights", {}))
@@ -453,8 +466,9 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
            state_bytes(shared_state) / 1024.0))
     log("损失权重：%s" % json.dumps(weights, ensure_ascii=False))
     use_pem = bool(mode == "full" and pem)
-    log("原型项：%s   fine 梯度回流共享分支：%s"
-        % ("开" if use_pem else "关", "否" if detach_fine else "是"))
+    log("原型项：%s   fine 梯度回流共享分支：%s   BN 统计量共享：%s"
+        % ("开" if use_pem else "关", "否" if detach_fine else "是",
+           "是" if SHARE_BN_BUFFERS else "否（FedBN）"))
     server = Server(client_objs, cfg, bank, log)
     summary = server.fit(mode, weights, use_coarse=(mode == "full"), use_pem=use_pem)
     summary["config_effective"] = cfg
@@ -487,6 +501,8 @@ def main(argv=None):
     parser.add_argument("--learning-rate", type=float, default=None)
     parser.add_argument("--patience", type=int, default=None)
     parser.add_argument("--out", default=None)
+    parser.add_argument("--no-bn-share", action="store_true",
+                        help="FedBN：BN running 统计量不聚合，留在客户端")
     parser.add_argument("--detach-fine", action="store_true",
                         help="fine 损失不回流共享主干（共享分支只由 coarse+原型训练）")
     parser.add_argument("--no-pem", action="store_true",
@@ -503,6 +519,8 @@ def main(argv=None):
         federated["learning_rate"] = float(args.learning_rate)
     if args.patience is not None:
         cfg.setdefault("evaluation", {})["patience"] = int(args.patience)
+    if args.no_bn_share:
+        cfg.setdefault("fedcosp", {})["share_bn_buffers"] = False
     clients = [name.strip() for name in args.clients.split(",")] if args.clients else None
     out = args.out or os.path.join(cfg.get("output_dir", "outputs/v2"),
                                    "%s_seed%s" % (args.mode, args.seed or cfg.get("seed")))
