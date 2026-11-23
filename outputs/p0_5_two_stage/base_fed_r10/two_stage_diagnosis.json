@@ -1,0 +1,1219 @@
+{
+  "kind": "p0_5_two_stage_diagnosis",
+  "checkpoint": "/home/fwl/Project/fedcosp/outputs/confirm/base_fed/best.pt",
+  "config": "/home/fwl/Project/fedcosp/configs/fedcosp/rotatebearing_fedcosp_setting2.json",
+  "setting": "Setting2",
+  "device": "cuda:0",
+  "shared_dim": 128,
+  "client_fine_classes": {
+    "Client1": 4,
+    "Client10": 5,
+    "Client11": 5,
+    "Client12": 5,
+    "Client13": 5,
+    "Client14": 5,
+    "Client2": 4,
+    "Client3": 4,
+    "Client4": 4,
+    "Client5": 4,
+    "Client6": 4,
+    "Client7": 4,
+    "Client8": 4,
+    "Client9": 5
+  },
+  "max_batches_per_client": 0,
+  "num_slots": 4,
+  "rounds": 10,
+  "per_client": {
+    "Client1": {
+      "num_classes": 4,
+      "class_names": [
+        "Normal",
+        "Ball",
+        "InnerRace",
+        "OuterRace"
+      ],
+      "normal_index": 0,
+      "class_counts": {
+        "0": 276.0,
+        "1": 548.0,
+        "2": 548.0,
+        "3": 962.0
+      },
+      "cosine_all_classes_raw": {
+        "min": -0.08135238289833069,
+        "median": 0.9887529015541077,
+        "max": 0.9965893030166626
+      },
+      "readouts": {
+        "raw": {
+          "cosine": {
+            "min": 0.9887529611587524,
+            "median": 0.9927763938903809,
+            "max": 0.9965894222259521
+          },
+          "effective_rank": 1.4129019975662231
+        },
+        "stage1": {
+          "cosine": {
+            "min": 0.9938091039657593,
+            "median": 0.996418833732605,
+            "max": 0.9972442388534546
+          },
+          "effective_rank": 1.3378018140792847
+        },
+        "stage2": {
+          "cosine": {
+            "min": -0.8436509370803833,
+            "median": -0.4235221743583679,
+            "max": -0.12905824184417725
+          },
+          "effective_rank": 1.981868863105774
+        }
+      }
+    },
+    "Client2": {
+      "num_classes": 4,
+      "class_names": [
+        "Normal",
+        "Ball",
+        "InnerRace",
+        "OuterRace"
+      ],
+      "normal_index": 0,
+      "class_counts": {
+        "0": 550.0,
+        "1": 549.0,
+        "2": 548.0,
+        "3": 962.0
+      },
+      "cosine_all_classes_raw": {
+        "min": 0.04769311472773552,
+        "median": 0.9808738231658936,
+        "max": 0.9948209524154663
+      },
+      "readouts": {
+        "raw": {
+          "cosine": {
+            "min": 0.9808737635612488,
+            "median": 0.985480785369873,
+            "max": 0.9948209524154663
+          },
+          "effective_rank": 1.5172029733657837
+        },
+        "stage1": {
+          "cosine": {
+            "min": 0.9878556132316589,
+            "median": 0.9913977384567261,
+            "max": 0.9953483939170837
+          },
+          "effective_rank": 1.4488630294799805
+        },
+        "stage2": {
+          "cosine": {
+            "min": -0.8484659194946289,
+            "median": -0.5049141645431519,
+            "max": -0.028429998084902763
+          },
+          "effective_rank": 1.9736535549163818
+        }
+      }
+    },
+    "Client3": {
+      "num_classes": 4,
+      "class_names": [
+        "Normal",
+        "Ball",
+        "InnerRace",
+        "OuterRace"
+      ],
+      "normal_index": 0,
+      "class_counts": {
+        "0": 551.0,
+        "1": 548.0,
+        "2": 549.0,
+        "3": 963.0
+      },
+      "cosine_all_classes_raw": {
+        "min": 0.15396630764007568,
+        "median": 0.9869828820228577,
+        "max": 0.993336021900177
+      },
+      "readouts": {
+        "raw": {
+          "cosine": {
+            "min": 0.9869829416275024,
+            "median": 0.9931347370147705,
+            "max": 0.993336021900177
+          },
+          "effective_rank": 1.4600173234939575
+        },
+        "stage1": {
+          "cosine": {
+            "min": 0.9921300411224365,
+            "median": 0.994329571723938,
+            "max": 0.9949147701263428
+          },
+          "effective_rank": 1.4080568552017212
+        },
+        "stage2": {
+          "cosine": {
+            "min": -0.8732691407203674,
+            "median": -0.5796593427658081,
+            "max": 0.109168142080307
+          },
+          "effective_rank": 1.9565377235412598
+        }
+      }
+    },
+    "Client4": {
+      "num_classes": 4,
+      "class_names": [
+        "Normal",
+        "Ball",
+        "InnerRace",
+        "OuterRace"
+      ],
+      "normal_index": 0,
+      "class_counts": {
+        "0": 552.0,
+        "1": 549.0,
+        "2": 550.0,
+        "3": 963.0
+      },
+      "cosine_all_classes_raw": {
+        "min": 0.20516206324100494,
+        "median": 0.9777581691741943,
+        "max": 0.9959959387779236
+      },
+      "readouts": {
+        "raw": {
+          "cosine": {
+            "min": 0.9777581691741943,
+            "median": 0.98048335313797,
+            "max": 0.9959959387779236
+          },
+          "effective_rank": 1.5319256782531738
+        },
+        "stage1": {
+          "cosine": {
+            "min": 0.9879071712493896,
+            "median": 0.988789439201355,
+            "max": 0.9957565069198608
+          },
+          "effective_rank": 1.46114981174469
+        },
+        "stage2": {
+          "cosine": {
+            "min": -0.9369569420814514,
+            "median": -0.8998567461967468,
+            "max": 0.6907040476799011
+          },
+          "effective_rank": 1.7617372274398804
+        }
+      }
+    },
+    "Client5": {
+      "num_classes": 4,
+      "class_names": [
+        "Normal",
+        "Ball",
+        "InnerRace",
+        "OuterRace"
+      ],
+      "normal_index": 0,
+      "class_counts": {
+        "0": 276.0,
+        "1": 412.0,
+        "2": 411.0,
+        "3": 819.0
+      },
+      "cosine_all_classes_raw": {
+        "min": -0.15972240269184113,
+        "median": 0.9889363050460815,
+        "max": 0.9995360970497131
+      },
+      "readouts": {
+        "raw": {
+          "cosine": {
+            "min": 0.9889363050460815,
+            "median": 0.9894578456878662,
+            "max": 0.9995361566543579
+          },
+          "effective_rank": 1.3489046096801758
+        },
+        "stage1": {
+          "cosine": {
+            "min": 0.9954752326011658,
+            "median": 0.9959523677825928,
+            "max": 0.9995976090431213
+          },
+          "effective_rank": 1.2588924169540405
+        },
+        "stage2": {
+          "cosine": {
+            "min": -0.9738898277282715,
+            "median": -0.778447151184082,
+            "max": 0.6156179308891296
+          },
+          "effective_rank": 1.818194031715393
+        }
+      }
+    },
+    "Client6": {
+      "num_classes": 4,
+      "class_names": [
+        "Normal",
+        "Ball",
+        "InnerRace",
+        "OuterRace"
+      ],
+      "normal_index": 0,
+      "class_counts": {
+        "0": 550.0,
+        "1": 410.0,
+        "2": 411.0,
+        "3": 683.0
+      },
+      "cosine_all_classes_raw": {
+        "min": 0.012755919247865677,
+        "median": 0.9801738858222961,
+        "max": 0.997058093547821
+      },
+      "readouts": {
+        "raw": {
+          "cosine": {
+            "min": 0.9801738858222961,
+            "median": 0.9896130561828613,
+            "max": 0.997058093547821
+          },
+          "effective_rank": 1.4328478574752808
+        },
+        "stage1": {
+          "cosine": {
+            "min": 0.9897058010101318,
+            "median": 0.992235004901886,
+            "max": 0.9991792440414429
+          },
+          "effective_rank": 1.341623306274414
+        },
+        "stage2": {
+          "cosine": {
+            "min": -0.9278923273086548,
+            "median": -0.2900577783584595,
+            "max": -0.08767709136009216
+          },
+          "effective_rank": 1.976446509361267
+        }
+      }
+    },
+    "Client7": {
+      "num_classes": 4,
+      "class_names": [
+        "Normal",
+        "Ball",
+        "InnerRace",
+        "OuterRace"
+      ],
+      "normal_index": 0,
+      "class_counts": {
+        "0": 551.0,
+        "1": 412.0,
+        "2": 410.0,
+        "3": 683.0
+      },
+      "cosine_all_classes_raw": {
+        "min": 0.3335500955581665,
+        "median": 0.9913618564605713,
+        "max": 0.9986841678619385
+      },
+      "readouts": {
+        "raw": {
+          "cosine": {
+            "min": 0.9913620352745056,
+            "median": 0.9950001835823059,
+            "max": 0.9986841678619385
+          },
+          "effective_rank": 1.3233892917633057
+        },
+        "stage1": {
+          "cosine": {
+            "min": 0.9924864768981934,
+            "median": 0.9949876666069031,
+            "max": 0.9987152814865112
+          },
+          "effective_rank": 1.3237947225570679
+        },
+        "stage2": {
+          "cosine": {
+            "min": -0.9311416149139404,
+            "median": -0.27693331241607666,
+            "max": -0.092532217502594
+          },
+          "effective_rank": 1.9765143394470215
+        }
+      }
+    },
+    "Client8": {
+      "num_classes": 4,
+      "class_names": [
+        "Normal",
+        "Ball",
+        "InnerRace",
+        "OuterRace"
+      ],
+      "normal_index": 0,
+      "class_counts": {
+        "0": 552.0,
+        "1": 410.0,
+        "2": 411.0,
+        "3": 684.0
+      },
+      "cosine_all_classes_raw": {
+        "min": 0.2555771768093109,
+        "median": 0.9837998747825623,
+        "max": 0.9962010383605957
+      },
+      "readouts": {
+        "raw": {
+          "cosine": {
+            "min": 0.9837998747825623,
+            "median": 0.9932388067245483,
+            "max": 0.9962010383605957
+          },
+          "effective_rank": 1.4108033180236816
+        },
+        "stage1": {
+          "cosine": {
+            "min": 0.9839633703231812,
+            "median": 0.9932105541229248,
+            "max": 0.9963088035583496
+          },
+          "effective_rank": 1.40914785861969
+        },
+        "stage2": {
+          "cosine": {
+            "min": -0.9539580345153809,
+            "median": -0.30599528551101685,
+            "max": 0.006353437900543213
+          },
+          "effective_rank": 1.970184087753296
+        }
+      }
+    },
+    "Client9": {
+      "num_classes": 5,
+      "class_names": [
+        "Healthy",
+        "ART_IR",
+        "ART_OR",
+        "FAT_IR",
+        "FAT_OR"
+      ],
+      "normal_index": 0,
+      "class_counts": {
+        "0": 654.0,
+        "1": 654.0,
+        "2": 873.0,
+        "3": 546.0,
+        "4": 437.0
+      },
+      "cosine_all_classes_raw": {
+        "min": 0.9698340892791748,
+        "median": 0.9939366579055786,
+        "max": 0.9976022243499756
+      },
+      "readouts": {
+        "raw": {
+          "cosine": {
+            "min": 0.9830316305160522,
+            "median": 0.9957512617111206,
+            "max": 0.9976022839546204
+          },
+          "effective_rank": 1.5054205656051636
+        },
+        "stage1": {
+          "cosine": {
+            "min": 0.3740916848182678,
+            "median": 0.8257559537887573,
+            "max": 0.9448132514953613
+          },
+          "effective_rank": 2.8385379314422607
+        },
+        "stage2": {
+          "cosine": {
+            "min": -0.9356268048286438,
+            "median": -0.4069022834300995,
+            "max": 0.49583563208580017
+          },
+          "effective_rank": 2.708881139755249
+        }
+      }
+    },
+    "Client10": {
+      "num_classes": 5,
+      "class_names": [
+        "Healthy",
+        "ART_IR",
+        "ART_OR",
+        "FAT_IR",
+        "FAT_OR"
+      ],
+      "normal_index": 0,
+      "class_counts": {
+        "0": 654.0,
+        "1": 654.0,
+        "2": 874.0,
+        "3": 545.0,
+        "4": 436.0
+      },
+      "cosine_all_classes_raw": {
+        "min": 0.945223331451416,
+        "median": 0.9885392189025879,
+        "max": 0.99847412109375
+      },
+      "readouts": {
+        "raw": {
+          "cosine": {
+            "min": 0.9819787740707397,
+            "median": 0.9964435696601868,
+            "max": 0.9984742999076843
+          },
+          "effective_rank": 1.5087233781814575
+        },
+        "stage1": {
+          "cosine": {
+            "min": 0.8820078372955322,
+            "median": 0.9536811709403992,
+            "max": 0.9657185077667236
+          },
+          "effective_rank": 2.342705726623535
+        },
+        "stage2": {
+          "cosine": {
+            "min": -0.826678991317749,
+            "median": -0.05257560685276985,
+            "max": 0.36370259523391724
+          },
+          "effective_rank": 2.8752286434173584
+        }
+      }
+    },
+    "Client11": {
+      "num_classes": 5,
+      "class_names": [
+        "Health",
+        "Ball",
+        "Inner",
+        "Outer",
+        "Comb"
+      ],
+      "normal_index": 0,
+      "class_counts": {
+        "0": 559.0,
+        "1": 559.0,
+        "2": 559.0,
+        "3": 559.0,
+        "4": 559.0
+      },
+      "cosine_all_classes_raw": {
+        "min": 0.7550926208496094,
+        "median": 0.907097578048706,
+        "max": 0.9807729721069336
+      },
+      "readouts": {
+        "raw": {
+          "cosine": {
+            "min": 0.8790730237960815,
+            "median": 0.9070976972579956,
+            "max": 0.9807729721069336
+          },
+          "effective_rank": 2.296395778656006
+        },
+        "stage1": {
+          "cosine": {
+            "min": 0.8933630585670471,
+            "median": 0.9435250759124756,
+            "max": 0.9853240847587585
+          },
+          "effective_rank": 2.252467393875122
+        },
+        "stage2": {
+          "cosine": {
+            "min": -0.9635576009750366,
+            "median": -0.7872285842895508,
+            "max": 0.8010408282279968
+          },
+          "effective_rank": 2.3155462741851807
+        }
+      }
+    },
+    "Client12": {
+      "num_classes": 5,
+      "class_names": [
+        "Health",
+        "Ball",
+        "Inner",
+        "Outer",
+        "Comb"
+      ],
+      "normal_index": 0,
+      "class_counts": {
+        "0": 559.0,
+        "1": 559.0,
+        "2": 559.0,
+        "3": 559.0,
+        "4": 559.0
+      },
+      "cosine_all_classes_raw": {
+        "min": 0.671529233455658,
+        "median": 0.9137704968452454,
+        "max": 0.9913646578788757
+      },
+      "readouts": {
+        "raw": {
+          "cosine": {
+            "min": 0.7445539236068726,
+            "median": 0.9194324016571045,
+            "max": 0.9913646578788757
+          },
+          "effective_rank": 2.2382240295410156
+        },
+        "stage1": {
+          "cosine": {
+            "min": 0.681773841381073,
+            "median": 0.9495344161987305,
+            "max": 0.9737774729728699
+          },
+          "effective_rank": 2.4431490898132324
+        },
+        "stage2": {
+          "cosine": {
+            "min": -0.8641444444656372,
+            "median": -0.23079463839530945,
+            "max": 0.14330653846263885
+          },
+          "effective_rank": 2.951202869415283
+        }
+      }
+    },
+    "Client13": {
+      "num_classes": 5,
+      "class_names": [
+        "Health",
+        "Chipped",
+        "Miss",
+        "Root",
+        "Surface"
+      ],
+      "normal_index": 0,
+      "class_counts": {
+        "0": 559.0,
+        "1": 559.0,
+        "2": 559.0,
+        "3": 559.0,
+        "4": 559.0
+      },
+      "cosine_all_classes_raw": {
+        "min": 0.8737989068031311,
+        "median": 0.9808077216148376,
+        "max": 0.997431755065918
+      },
+      "readouts": {
+        "raw": {
+          "cosine": {
+            "min": 0.9783945083618164,
+            "median": 0.9896169304847717,
+            "max": 0.997431755065918
+          },
+          "effective_rank": 1.6797044277191162
+        },
+        "stage1": {
+          "cosine": {
+            "min": 0.8538815975189209,
+            "median": 0.9646822214126587,
+            "max": 0.9918199777603149
+          },
+          "effective_rank": 2.081132650375366
+        },
+        "stage2": {
+          "cosine": {
+            "min": -0.8755825757980347,
+            "median": -0.40561333298683167,
+            "max": 0.43038272857666016
+          },
+          "effective_rank": 2.7941906452178955
+        }
+      }
+    },
+    "Client14": {
+      "num_classes": 5,
+      "class_names": [
+        "Health",
+        "Chipped",
+        "Miss",
+        "Root",
+        "Surface"
+      ],
+      "normal_index": 0,
+      "class_counts": {
+        "0": 559.0,
+        "1": 559.0,
+        "2": 559.0,
+        "3": 559.0,
+        "4": 559.0
+      },
+      "cosine_all_classes_raw": {
+        "min": 0.8858717679977417,
+        "median": 0.9943698048591614,
+        "max": 0.9990228414535522
+      },
+      "readouts": {
+        "raw": {
+          "cosine": {
+            "min": 0.9910003542900085,
+            "median": 0.9976507425308228,
+            "max": 0.9990228414535522
+          },
+          "effective_rank": 1.3426711559295654
+        },
+        "stage1": {
+          "cosine": {
+            "min": 0.9934614896774292,
+            "median": 0.9971041679382324,
+            "max": 0.9983654022216797
+          },
+          "effective_rank": 1.41631281375885
+        },
+        "stage2": {
+          "cosine": {
+            "min": -0.9703397750854492,
+            "median": -0.5837518572807312,
+            "max": 0.742651104927063
+          },
+          "effective_rank": 2.4959049224853516
+        }
+      }
+    }
+  },
+  "summary": {
+    "mean_max_cosine_raw_fault": 0.9954921858651298,
+    "mean_max_cosine_stage1": 0.9883488246372768,
+    "mean_max_cosine_stage2": 0.2900761026622994
+  },
+  "bank": {
+    "raw": {
+      "history": [
+        {
+          "max_pairwise_cosine": 0.9267023205757141,
+          "min_pairwise_distance": 0.38287773728370667,
+          "effective_rank": 1.5604255555728406,
+          "slot_share": 0.7662940407027999,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.35173657536506653,
+            0.0,
+            0.6482634544372559,
+            0.0
+          ],
+          "emptied_slots": [
+            1,
+            3
+          ],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.8517385721206665,
+          "min_pairwise_distance": 0.5445390343666077,
+          "effective_rank": 1.6948698004678031,
+          "slot_share": 0.6908322552278017,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.42732420563697815,
+            0.0,
+            0.5726758241653442,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.8041088581085205,
+          "min_pairwise_distance": 0.6259253621101379,
+          "effective_rank": 1.7505968939735639,
+          "slot_share": 0.6585264189117709,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.42929819226264954,
+            0.0,
+            0.5707018971443176,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.7804997563362122,
+          "min_pairwise_distance": 0.6625710129737854,
+          "effective_rank": 1.7734382017035473,
+          "slot_share": 0.6450332027117568,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.4163987934589386,
+            0.0,
+            0.583601176738739,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.7671201229095459,
+          "min_pairwise_distance": 0.6824659109115601,
+          "effective_rank": 1.7852894284093739,
+          "slot_share": 0.6390912066259962,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.40515026450157166,
+            0.0,
+            0.5948497653007507,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.758834719657898,
+          "min_pairwise_distance": 0.694500207901001,
+          "effective_rank": 1.7922759584380135,
+          "slot_share": 0.6363690210479462,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.3974452018737793,
+            0.0,
+            0.6025548577308655,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.7536347508430481,
+          "min_pairwise_distance": 0.7019476294517517,
+          "effective_rank": 1.7965318080141868,
+          "slot_share": 0.6351022713972021,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.39250221848487854,
+            0.0,
+            0.6074978709220886,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.7503976821899414,
+          "min_pairwise_distance": 0.7065441608428955,
+          "effective_rank": 1.7991329618164178,
+          "slot_share": 0.6345210287414093,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.3894120752811432,
+            0.0,
+            0.6105879545211792,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.7484014630317688,
+          "min_pairwise_distance": 0.7093638777732849,
+          "effective_rank": 1.8007190261142525,
+          "slot_share": 0.6342705832000293,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.3875056505203247,
+            0.0,
+            0.6124943494796753,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.7471791505813599,
+          "min_pairwise_distance": 0.7110850214958191,
+          "effective_rank": 1.801683607821044,
+          "slot_share": 0.6341810512024826,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.3863382935523987,
+            0.0,
+            0.6136616468429565,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        }
+      ],
+      "final": {
+        "max_pairwise_cosine": 0.7471791505813599,
+        "min_pairwise_distance": 0.7110850214958191,
+        "effective_rank": 1.801683607821044,
+        "slot_share": 0.6341810512024826,
+        "filled_slots": 2,
+        "assignment_histogram": [
+          0.3863382935523987,
+          0.0,
+          0.6136616468429565,
+          0.0
+        ],
+        "emptied_slots": [],
+        "restarted_slots": []
+      }
+    },
+    "stage1": {
+      "history": [
+        {
+          "max_pairwise_cosine": 0.7718188762664795,
+          "min_pairwise_distance": 0.6755456924438477,
+          "effective_rank": 1.7812101274468788,
+          "slot_share": 0.4943511727874979,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.0,
+            0.46379029750823975,
+            0.5362097024917603,
+            0.0
+          ],
+          "emptied_slots": [
+            0,
+            3
+          ],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.5911594033241272,
+          "min_pairwise_distance": 0.9042572379112244,
+          "effective_rank": 1.893843608959883,
+          "slot_share": 0.5445099717982214,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.0,
+            0.40845322608947754,
+            0.5915467739105225,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.5047191381454468,
+          "min_pairwise_distance": 0.9952696561813354,
+          "effective_rank": 1.9270645355511984,
+          "slot_share": 0.5769773247979952,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.0,
+            0.3600786030292511,
+            0.6399213671684265,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.4659624695777893,
+          "min_pairwise_distance": 1.0334770679473877,
+          "effective_rank": 1.939187393736112,
+          "slot_share": 0.598992361682525,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.0,
+            0.33653753995895386,
+            0.6634624600410461,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.45327210426330566,
+          "min_pairwise_distance": 1.0456843376159668,
+          "effective_rank": 1.9428367021197985,
+          "slot_share": 0.6139499325587136,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.0,
+            0.327681303024292,
+            0.6723186373710632,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.44941526651382446,
+          "min_pairwise_distance": 1.0493662357330322,
+          "effective_rank": 1.9439161662233135,
+          "slot_share": 0.6244304590709265,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.0,
+            0.3245980739593506,
+            0.675402045249939,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.4481983780860901,
+          "min_pairwise_distance": 1.050525188446045,
+          "effective_rank": 1.944253928880558,
+          "slot_share": 0.6320643041067008,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.0,
+            0.3235549330711365,
+            0.6764450669288635,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.44780227541923523,
+          "min_pairwise_distance": 1.0509021282196045,
+          "effective_rank": 1.9443635754338504,
+          "slot_share": 0.637832922477784,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.0,
+            0.3232058882713318,
+            0.6767940521240234,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.4476715326309204,
+          "min_pairwise_distance": 1.0510265827178955,
+          "effective_rank": 1.9443997247693363,
+          "slot_share": 0.6423324595842052,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.0,
+            0.323089599609375,
+            0.6769104599952698,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.4476282596588135,
+          "min_pairwise_distance": 1.05106782913208,
+          "effective_rank": 1.944411709984865,
+          "slot_share": 0.6459358750246982,
+          "filled_slots": 2,
+          "assignment_histogram": [
+            0.0,
+            0.3230508863925934,
+            0.6769490242004395,
+            0.0
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        }
+      ],
+      "final": {
+        "max_pairwise_cosine": 0.4476282596588135,
+        "min_pairwise_distance": 1.05106782913208,
+        "effective_rank": 1.944411709984865,
+        "slot_share": 0.6459358750246982,
+        "filled_slots": 2,
+        "assignment_histogram": [
+          0.0,
+          0.3230508863925934,
+          0.6769490242004395,
+          0.0
+        ],
+        "emptied_slots": [],
+        "restarted_slots": []
+      }
+    },
+    "stage2": {
+      "history": [
+        {
+          "max_pairwise_cosine": 0.7950603365898132,
+          "min_pairwise_distance": 0.6402182579040527,
+          "effective_rank": 3.1854995011114737,
+          "slot_share": 0.3113254940184428,
+          "filled_slots": 4,
+          "assignment_histogram": [
+            0.31132516264915466,
+            0.23223955929279327,
+            0.2593105137348175,
+            0.19712477922439575
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.6356394290924072,
+          "min_pairwise_distance": 0.8536516427993774,
+          "effective_rank": 2.9989323735027558,
+          "slot_share": 0.3651536548328514,
+          "filled_slots": 4,
+          "assignment_histogram": [
+            0.41897714138031006,
+            0.2377617210149765,
+            0.18933627009391785,
+            0.15392492711544037
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.5452699065208435,
+          "min_pairwise_distance": 0.9536561369895935,
+          "effective_rank": 2.980752787515011,
+          "slot_share": 0.3860382303200743,
+          "filled_slots": 4,
+          "assignment_histogram": [
+            0.4277978837490082,
+            0.23537801206111908,
+            0.1770501285791397,
+            0.15977393090724945
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.533710241317749,
+          "min_pairwise_distance": 0.9657015800476074,
+          "effective_rank": 2.967962062793021,
+          "slot_share": 0.3955425938006912,
+          "filled_slots": 4,
+          "assignment_histogram": [
+            0.4240446984767914,
+            0.23619988560676575,
+            0.18108244240283966,
+            0.15867303311824799
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.5359917283058167,
+          "min_pairwise_distance": 0.963336169719696,
+          "effective_rank": 2.9611702020086565,
+          "slot_share": 0.40077255527843164,
+          "filled_slots": 4,
+          "assignment_histogram": [
+            0.4216808080673218,
+            0.23559394478797913,
+            0.18330265581607819,
+            0.15942257642745972
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.5388025045394897,
+          "min_pairwise_distance": 0.9604140520095825,
+          "effective_rank": 2.9571925579139573,
+          "slot_share": 0.4040429600259774,
+          "filled_slots": 4,
+          "assignment_histogram": [
+            0.42038261890411377,
+            0.2348698079586029,
+            0.18443983793258667,
+            0.16030779480934143
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.540777325630188,
+          "min_pairwise_distance": 0.9583555459976196,
+          "effective_rank": 2.954694950653607,
+          "slot_share": 0.4062668445790052,
+          "filled_slots": 4,
+          "assignment_histogram": [
+            0.4195977449417114,
+            0.23433105647563934,
+            0.18509384989738464,
+            0.16097742319107056
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.5420642495155334,
+          "min_pairwise_distance": 0.9570118188858032,
+          "effective_rank": 2.953075788993692,
+          "slot_share": 0.4078716070068682,
+          "filled_slots": 4,
+          "assignment_histogram": [
+            0.4190922677516937,
+            0.23396718502044678,
+            0.18549999594688416,
+            0.1614406406879425
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.5428961515426636,
+          "min_pairwise_distance": 0.9561420679092407,
+          "effective_rank": 2.9520104036731123,
+          "slot_share": 0.4090825885722412,
+          "filled_slots": 4,
+          "assignment_histogram": [
+            0.41875752806663513,
+            0.2337268590927124,
+            0.1857622116804123,
+            0.16175340116024017
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        },
+        {
+          "max_pairwise_cosine": 0.543437123298645,
+          "min_pairwise_distance": 0.9555761218070984,
+          "effective_rank": 2.951304009632002,
+          "slot_share": 0.4100290085658138,
+          "filled_slots": 4,
+          "assignment_histogram": [
+            0.41853389143943787,
+            0.23356841504573822,
+            0.18593457341194153,
+            0.16196313500404358
+          ],
+          "emptied_slots": [],
+          "restarted_slots": []
+        }
+      ],
+      "final": {
+        "max_pairwise_cosine": 0.543437123298645,
+        "min_pairwise_distance": 0.9555761218070984,
+        "effective_rank": 2.951304009632002,
+        "slot_share": 0.4100290085658138,
+        "filled_slots": 4,
+        "assignment_histogram": [
+          0.41853389143943787,
+          0.23356841504573822,
+          0.18593457341194153,
+          0.16196313500404358
+        ],
+        "emptied_slots": [],
+        "restarted_slots": []
+      }
+    }
+  }
+}

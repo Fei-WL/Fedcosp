@@ -1,0 +1,70 @@
+/home/fwl/miniconda3/envs/qwen35/lib/python3.10/site-packages/transformers/utils/generic.py:311: UserWarning: torch.utils._pytree._register_pytree_node is deprecated. Please use torch.utils._pytree.register_pytree_node instead.
+  torch.utils._pytree._register_pytree_node(
+/home/fwl/miniconda3/envs/qwen35/lib/python3.10/site-packages/transformers/utils/generic.py:311: UserWarning: torch.utils._pytree._register_pytree_node is deprecated. Please use torch.utils._pytree.register_pytree_node instead.
+  torch.utils._pytree._register_pytree_node(
+/home/fwl/miniconda3/envs/qwen35/lib/python3.10/site-packages/momentfm/models/moment.py:174: UserWarning: Only reconstruction head is pre-trained. Classification and forecasting heads must be fine-tuned.
+  warnings.warn("Only reconstruction head is pre-trained. Classification and forecasting heads must be fine-tuned.")
+Loading weights from local directory
+==================================================================================================
+P0.5 两级中心化读出诊断（零训练；checkpoint 前向）
+==================================================================================================
+配置      : /home/fwl/Project/fedcosp/configs/fedcosp/rotatebearing_fedcosp_setting2.json
+checkpoint: /home/fwl/Project/fedcosp/outputs/confirm/base_fed/best.pt
+setting   : Setting2  客户端 14  设备 cuda:0
+共享维度  : 128  fine 类数: {'Client1': 4, 'Client10': 5, 'Client11': 5, 'Client12': 5, 'Client13': 5, 'Client14': 5, 'Client2': 4, 'Client3': 4, 'Client4': 4, 'Client5': 4, 'Client6': 4, 'Client7': 4, 'Client8': 4, 'Client9': 5}
+checkpoint 最佳轮次: 99  已装载私有状态客户端 14/14
+
+收集 TRAIN 类均值（每个客户端一次无梯度遍历）…
+  收集 Client1  K=4  样本 2334
+  收集 Client10  K=5  样本 3163
+  收集 Client11  K=5  样本 2795
+  收集 Client12  K=5  样本 2795
+  收集 Client13  K=5  样本 2795
+  收集 Client14  K=5  样本 2795
+  收集 Client2  K=4  样本 2609
+  收集 Client3  K=4  样本 2611
+  收集 Client4  K=4  样本 2614
+  收集 Client5  K=4  样本 1918
+  收集 Client6  K=4  样本 2054
+  收集 Client7  K=4  样本 2056
+  收集 Client8  K=4  样本 2057
+  收集 Client9  K=5  样本 3164
+
+--------------------------------------------------------------------------------------------------
+1) 各客户端的类均值 / 故障方向余弦（min / median / max）与有效秩
+--------------------------------------------------------------------------------------------------
+client     K  raw 全部类均值                raw 故障方向                 stage1 故障方向              stage2 故障方向              有效秩 raw→s2
+----------------------------------------------------------------------------------------------------------------------------
+Client1    4  -0.081/0.989/0.997       0.989/0.993/0.997        0.994/0.996/0.997        -0.844/-0.424/-0.129     1.41→1.98
+Client2    4  0.048/0.981/0.995        0.981/0.985/0.995        0.988/0.991/0.995        -0.848/-0.505/-0.028     1.52→1.97
+Client3    4  0.154/0.987/0.993        0.987/0.993/0.993        0.992/0.994/0.995        -0.873/-0.580/0.109      1.46→1.96
+Client4    4  0.205/0.978/0.996        0.978/0.980/0.996        0.988/0.989/0.996        -0.937/-0.900/0.691      1.53→1.76
+Client5    4  -0.160/0.989/1.000       0.989/0.989/1.000        0.995/0.996/1.000        -0.974/-0.778/0.616      1.35→1.82
+Client6    4  0.013/0.980/0.997        0.980/0.990/0.997        0.990/0.992/0.999        -0.928/-0.290/-0.088     1.43→1.98
+Client7    4  0.334/0.991/0.999        0.991/0.995/0.999        0.992/0.995/0.999        -0.931/-0.277/-0.093     1.32→1.98
+Client8    4  0.256/0.984/0.996        0.984/0.993/0.996        0.984/0.993/0.996        -0.954/-0.306/0.006      1.41→1.97
+Client9    5  0.970/0.994/0.998        0.983/0.996/0.998        0.374/0.826/0.945        -0.936/-0.407/0.496      1.51→2.71
+Client10   5  0.945/0.989/0.998        0.982/0.996/0.998        0.882/0.954/0.966        -0.827/-0.053/0.364      1.51→2.88
+Client11   5  0.755/0.907/0.981        0.879/0.907/0.981        0.893/0.944/0.985        -0.964/-0.787/0.801      2.30→2.32
+Client12   5  0.672/0.914/0.991        0.745/0.919/0.991        0.682/0.950/0.974        -0.864/-0.231/0.143      2.24→2.95
+Client13   5  0.874/0.981/0.997        0.978/0.990/0.997        0.854/0.965/0.992        -0.876/-0.406/0.430      1.68→2.79
+Client14   5  0.886/0.994/0.999        0.991/0.998/0.999        0.993/0.997/0.998        -0.970/-0.584/0.743      1.34→2.50
+
+客户端平均：raw 全部类均值 max=0.9955（对照 BUILD_LOG 实测 0.9956）
+            raw 故障方向 max=0.9955   stage1 max=0.9883   stage2 max=0.2901
+
+--------------------------------------------------------------------------------------------------
+2) 三种读出下用 M=4 原型库做 3 轮统计更新（v1 的更新规则，只换读出）
+--------------------------------------------------------------------------------------------------
+raw      max_cos=+0.8041  min_dist=0.6259  eff_rank=1.75  slot_share=0.659  filled=2
+        占用直方图: [0.43, 0.00, 0.57, 0.00]
+stage1   max_cos=+0.5047  min_dist=0.9953  eff_rank=1.93  slot_share=0.577  filled=2
+        占用直方图: [0.00, 0.36, 0.64, 0.00]
+stage2   max_cos=+0.5453  min_dist=0.9537  eff_rank=2.98  slot_share=0.386  filled=4
+        占用直方图: [0.43, 0.24, 0.18, 0.16]
+
+判读：raw 应复现 v1 的坍塌（max_cos≈1、有效秩→1）；stage2 应显著分开（max_cos<0、
+      有效秩接近 K_f-1）。两者同时成立 => §4.2 的推导在真实数据上成立，可以开始重跑。
+
+产物：/home/fwl/Project/fedcosp/outputs/p0_5_two_stage/two_stage_diagnosis.json
+      /home/fwl/Project/fedcosp/outputs/p0_5_two_stage/two_stage_diagnosis_base_fed.log
