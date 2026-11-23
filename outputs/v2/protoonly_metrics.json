@@ -1,0 +1,90 @@
+{
+  "hetero_local_r100": {
+    "best_round": 11,
+    "val_f1": 0.8758,
+    "test_fine_f1": 0.8722,
+    "test_worst_f1": 0.4614,
+    "per_client_f1": {
+      "Client1": 0.9918,
+      "Client10": 0.79,
+      "Client11": 0.6628,
+      "Client12": 0.4614,
+      "Client13": 0.8983,
+      "Client14": 0.814,
+      "Client2": 0.9732,
+      "Client3": 0.9606,
+      "Client4": 1.0,
+      "Client5": 0.951,
+      "Client6": 1.0,
+      "Client7": 0.9825,
+      "Client8": 0.9397,
+      "Client9": 0.7857
+    }
+  },
+  "hetero_proto_r100": {
+    "best_round": 31,
+    "val_f1": 0.9173,
+    "test_fine_f1": 0.9229,
+    "test_worst_f1": 0.4695,
+    "per_client_f1": {
+      "Client1": 0.9806,
+      "Client10": 0.917,
+      "Client11": 0.9156,
+      "Client12": 0.4695,
+      "Client13": 0.9055,
+      "Client14": 0.9417,
+      "Client2": 0.9865,
+      "Client3": 0.9917,
+      "Client4": 1.0,
+      "Client5": 0.9802,
+      "Client6": 0.9854,
+      "Client7": 1.0,
+      "Client8": 0.9428,
+      "Client9": 0.904
+    }
+  },
+  "hetero_proto_group_r100": {
+    "best_round": 33,
+    "val_f1": 0.8904,
+    "test_fine_f1": 0.8922,
+    "test_worst_f1": 0.3603,
+    "per_client_f1": {
+      "Client1": 0.9919,
+      "Client10": 0.9148,
+      "Client11": 0.7615,
+      "Client12": 0.3603,
+      "Client13": 0.9543,
+      "Client14": 0.9175,
+      "Client2": 0.9861,
+      "Client3": 0.9718,
+      "Client4": 0.9837,
+      "Client5": 0.9907,
+      "Client6": 0.9468,
+      "Client7": 0.9954,
+      "Client8": 0.9745,
+      "Client9": 0.7418
+    }
+  },
+  "hom_proto_r100": {
+    "best_round": 42,
+    "val_f1": 0.9588,
+    "test_fine_f1": 0.9599,
+    "test_worst_f1": 0.8526,
+    "per_client_f1": {
+      "Client1": 1.0,
+      "Client10": 0.9274,
+      "Client11": 0.9719,
+      "Client12": 0.9823,
+      "Client13": 0.8526,
+      "Client14": 0.8596,
+      "Client2": 0.9918,
+      "Client3": 0.989,
+      "Client4": 1.0,
+      "Client5": 1.0,
+      "Client6": 0.9733,
+      "Client7": 0.9963,
+      "Client8": 0.989,
+      "Client9": 0.9048
+    }
+  }
+}

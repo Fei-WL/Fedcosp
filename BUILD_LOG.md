@@ -1115,3 +1115,43 @@ A6000 上 `outputs/confirm/` 的未跟踪副本在 pull 前移到 `/home/fwl/pul
 
 **产物**：`outputs/v2/suite_table_trainba.md`、`outputs/v2/suite_trainba_metrics.json`。
 
+## v2 第五轮：模型异构 + 只共享原型，首次正向（2026-11-23，A6000，100 轮）
+
+**背景**：在同构主干 + 全类标注的设定里，共享主干已到 0.9500（200 轮）/0.9050（100 轮），
+原型模块（coarse/align/lowlam/M=3/独立原型头/FedProx）在该设定里全部为负；最差客户端从 0.80
+掉到 0.50–0.62。判断是"该设定里原型没有任务"，于是转到原型唯一不可替代的设定：**客户端模型异构、
+参数无法平均，只能传原型**。
+
+**新能力**：`--mode proto_only`（不聚合任何权重、只共享原型库）、`--hetero`（每客户端不同骨干：
+width 16/24/32 × kernel 16/32/48，输出统一 128）、`--group-prototypes`（按标签共享组分库）、
+`--random-prototypes` / `--local-prototypes`（两个关键对照）。同时修复代码审查 6 项
+（空槽恢复、多槽重复合、覆盖项梯度、原型库维度、best.pt 落盘、config_effective 完整），
+见 `tests/test_v2_fixes.py`。
+
+**结果（100 轮，seed 3407，TRAIN 均衡 + VAL/TEST 自然，FedBN）**：
+
+| run | 共享方式 | TEST fine | worst |
+|---|---|---:|---:|
+| hetero_local | 不共享 | 0.8722 | 0.4614 |
+| **hetero_proto** | **只共享原型（全局库）** | **0.9229** | 0.4695 |
+| hetero_proto_group | 只共享原型（按标签组分库） | 0.8922 | 0.3603 |
+| hom_proto | 同构骨干、只共享原型 | 0.9599 | 0.8526 |
+
+同构基线（100 轮）：local_only 0.9657 / shared_only 0.9050 / coarse 0.9104 / full 0.9004。
+
+**判读**：
+1. 模型异构下原型带来 **+0.051**（0.8722→0.9229），增益集中在少数来源：Client9 0.786→0.904、
+   Client10 0.790→0.917、Client11 0.663→0.916、Client14 0.814→0.942；CWRU 8 个客户端本就
+   0.94–1.00，几乎不变。
+2. 按标签组分库反而更差（0.8922）：每组仅 2 个客户端（CWRU 除外）统计太弱，且有 K_f=4 组
+   反复 `emptied=[1]`（K_f−1=3 的可辨识性上限）。跨来源原型共享本身是有效的，分组不必要。
+3. 同构骨干下原型几乎无用（hom_proto 0.9599 vs local 0.9657）：参数能传时原型只是锦上添花。
+4. 机制诊断健康：全局库 filled=4、max_cos≈-0.05~-0.18、eff_rank≈3.35–3.40、slot_share≈0.30。
+
+**正在跑（对照组，8 个 run）**：`hetero_proto_random`（原型冻结在初始正交锚点）、
+`hetero_proto_local`（每客户端各自一套原型、不共享）、以及 seed 2025/7777 的重复。
+目的：排除"增益只是任意固定锚的正则"与"增益与共享无关"两种解释。
+
+**产物**：`outputs/v2/protoonly_table.md`、`outputs/v2/protoonly_metrics.json`；
+代码提交 `409c156` → `3672e77`。
+
