@@ -309,6 +309,11 @@ class Server(object):
         self.patience = int(evaluation.get("patience", 0) or 0)
         self.min_rounds = int(evaluation.get("min_rounds", 0) or 0)
         self.fedprox_mu = float(federated.get("fedprox_mu", 0.0) or 0.0)
+        fedcosp_cfg = cfg.get("fedcosp", {})
+        # 对照实验开关：
+        #   random_prototypes：原型库保持初始正交锚点、永不更新（检验增益是否只是"对齐到任意固定锚"的正则）
+        #   local_prototypes：每个客户端各自一套原型、服务器不共享（检验跨客户端共享本身是否有用）
+        self.random_prototypes = bool(fedcosp_cfg.get("random_prototypes", False))
         self.global_shared = None
         self.best = None
         self.history = []
@@ -364,7 +369,7 @@ class Server(object):
                 for client_id in selected:
                     load_state(self.clients[client_id].model, self.global_shared)
             bank_report = None
-            if use_pem:
+            if use_pem and not self.random_prototypes:
                 bank_report = {}
                 for gid, bank in self.banks.items():
                     group_clients = [cid for cid in selected if self.group_of.get(cid) == gid]
@@ -518,10 +523,22 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
     banks = {}
     first_model = client_objs[sorted(client_objs)[0]].model
     bank_dim = int(getattr(first_model, "prototype_dim", shared_dim))
+    local_proto = bool(fedcosp.get("local_prototypes", False)) and mode in ("full", "proto_only")
+    if local_proto:
+        group_of = dict((client_id, client_id) for client_id in client_objs)
+        group_sizes = dict((client_id, max(1, client_objs[client_id].num_classes - 1))
+                           for client_id in client_objs)
+        group_mode = False
     if mode in ("full", "proto_only"):
         slots = int(fedcosp.get("fault_slots", 4))
         init_seed = int(fedcosp.get("prototype_init_seed", 0))
-        if group_mode:
+        if local_proto:
+            for position, client_id in enumerate(sorted(client_objs)):
+                banks[client_id] = PrototypeBank(
+                    bank_dim, min(slots, group_sizes[client_id]),
+                    assignment_temp=float(fedcosp.get("assignment_temp", 0.1)),
+                    seed=init_seed + position)
+        elif group_mode:
             for position, gid in enumerate(sorted(group_sizes)):
                 banks[gid] = PrototypeBank(
                     bank_dim, min(slots, group_sizes[gid]),
@@ -558,7 +575,8 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
            "是" if SHARE_BN_BUFFERS else "否（FedBN）"))
     if banks:
         log("原型库：%s（组数 %d；槽位 %s）"
-            % ("按标签组分开" if group_mode else "全局一个",
+            % ("每客户端各自一套（不共享）" if local_proto
+               else ("按标签组分开" if group_mode else "全局一个"),
                len(group_sizes) if group_mode else 1,
                {gid: bank.num_slots for gid, bank in banks.items()}))
     server = Server(client_objs, cfg, banks, group_of, log)
@@ -630,6 +648,10 @@ def main(argv=None):
     parser.add_argument("--slots", type=int, default=None)
     parser.add_argument("--proto-head", action="store_true", help="原型模块读独立共享投影头")
     parser.add_argument("--hetero", action="store_true", help="模型异构：每个客户端不同骨干结构")
+    parser.add_argument("--random-prototypes", action="store_true",
+                        help="原型库冻结在初始锚点（对照：检验是否只是任意固定锚的正则）")
+    parser.add_argument("--local-prototypes", action="store_true",
+                        help="每客户端各自一套原型、服务器不共享（对照：检验跨客户端共享是否有用）")
     parser.add_argument("--group-prototypes", action="store_true",
                         help="按标签共享组分别维护原型库（组内 fine 语义一致，组间只共享父语义）")
     parser.add_argument("--proto-dim", type=int, default=None)
@@ -664,6 +686,10 @@ def main(argv=None):
             weights_cfg[key] = float(value)
     if args.slots is not None:
         fedcosp["fault_slots"] = int(args.slots)
+    if args.random_prototypes:
+        cfg.setdefault("fedcosp", {})["random_prototypes"] = True
+    if args.local_prototypes:
+        cfg.setdefault("fedcosp", {})["local_prototypes"] = True
     if args.group_prototypes:
         cfg.setdefault("fedcosp", {})["group_prototypes"] = True
     if args.proto_head:
