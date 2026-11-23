@@ -1043,3 +1043,43 @@ raw / stage1（减正常类均值）/ stage2（再减通用故障轴）三种读
 **同步记录**：代码走 Git（master `3227e25` → 后续提交）；结果文件按既定流程先 scp 回本地再提交；
 A6000 上 `outputs/confirm/` 的未跟踪副本在 pull 前移到 `/home/fwl/pull_backup/`，`best.pt`/`rounds.json`
 已按 SHA-256 校验后放回（`850a0a5d…`）。
+
+## v2 管线 + 均衡派生数据 + 首轮全套对照（2026-11-23，A6000）
+
+**数据**：按"先理想情况"构造 `01Balanced/Setting2`（symmetric 口径：类内均衡 + 客户端间总量均衡）。
+每客户端 TRAIN 1100 / VAL 300 / TEST 140；TRAIN 总量 15,400。产物含 `balance_report.txt` 与
+`balance_manifest.json`（逐客户端逐类计数、caps、seed、SHA-256）。源 `00Base` 未改动。
+脚本 `scripts/data/build_balanced_setting.py`，服务器上约 146 MB。
+
+**代码**：`v2/` 接成可跑流程（`model.py` / `pipeline.py` / `configs/v2/balanced_setting2.json` /
+`scripts/v2/run_suite_balanced.sh`）。三模式共用同一条选模规则（全体客户端共用 VAL best round，
+修掉 v1 local_only 逐客户端各选各轮次的不可比）。CLI 增加 `--no-pem` / `--detach-fine` /
+`--no-bn-share` / `--learning-rate`。4 个 run 全套约 11.5 分钟（单卡 A6000）。
+
+**首轮结果**（均衡数据，seed 3407，100 轮上限；完整表见 `outputs/v2/suite_table.md`）：
+
+| run | TEST fine | worst | 备注 |
+|---|---:|---:|---|
+| local_only | **0.9599** | 0.8683 | 不聚合 |
+| shared_only | 0.6679 | 0.0667 | 聚合主干+投影 |
+| coarse_only（full --no-pem） | 0.5449 | 0.0667 | +coarse 损失 |
+| full | 0.6159 | 0.0667 | +原型项 |
+| shared_lr2e4 | 0.6258 | 0.0667 | 降 lr 无效 |
+| full_detach | 0.5087 | 0.1592 | fine 梯度不回流共享，无效 |
+| coarse_fedbn | 0.9083 | 0.5374 | BN 统计不聚合 |
+| shared_fedbn | **0.9169** | 0.5169 | BN 统计不聚合 |
+| full_fedbn | 0.8826 | 0.4560 | BN 统计不聚合 |
+
+**关键发现**：
+1. **BN running 统计量被 FedAvg 聚合是共享模式崩掉的主因**：shared 0.6679 → 0.9169（+0.249），
+   worst client 0.0667 → 0.5169。逐客户端看，崩的是 5 类的 PU/SEU（0.07–0.53），4 类的 CWRU 基本没事——
+   8 个 CWRU 客户端的 BN 统计把 5 类来源的输入归一化搞坏了。
+2. FedBN 之后共享的代价只剩 −0.043（0.9599 vs 0.9169）；coarse 损失接近中性（−0.009）。
+3. **原型项仍是负的**：full_fedbn 0.8826（−0.026 vs coarse_fedbn）。但 bank 诊断健康
+   （max_cos 由 +0.41 降到 −0.36、eff_rank≈2.06、slot_share 0.35）——说明 PEM 完成了几何目标，
+   代价是 fine 精度，下一步应调 λ 而不是加模块。
+4. `--detach-fine` 与降 lr 都无效，已排除。
+
+**下一步**：以 FedBN 为默认，扫 PEM 权重（align/sep/balance）与 $M$；SEU 仍是最弱组（0.46–0.7）；
+之后补种子与不均衡迁移。**边界**：单种子、TEST 每类只 28–35 条，数字会抖。
+
