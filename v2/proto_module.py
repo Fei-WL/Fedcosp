@@ -389,15 +389,16 @@ class PrototypeBank(nn.Module):
 
     def deduplicate_slots_(self, targets, weights, duplicate_threshold=0.95,
                            min_relative_support=0.02):
-        """处理冗余/无支撑 slot：**软分配下每个 slot 的权重都为正**，所以"权重为 0"不是
+        """处理冗余 / 无支撑 / **空** slot，并允许空 slot 被后续数据证据重新填充。
 
-        可用的死 slot 判据。真正可用来判冗余的是几何与支撑量：
+        判据（软分配下每个 slot 权重都为正，所以"权重为 0"不能当死 slot 判据）：
 
-        1. 两两余弦超过 ``duplicate_threshold`` 的 slot 对，保留支撑量大的、重置小的；
-        2. 支撑量低于"均值 × ``min_relative_support``"的 slot 也重置；
-        3. 重置时优先放到"还没有被任何保留 slot 解释"的目标方向上；没有这样的目标就把
-           slot 置空（权重自然归 0），**绝不复制一个已有方向**——复制会让
-           ``max_pairwise_cosine`` 回到 1.0，看起来像坍塌、其实是冗余。
+        1. 两两余弦超过 ``duplicate_threshold`` 的 slot 对：保留支撑量大的、重置小的；
+        2. 支撑量低于 ``均值 × min_relative_support`` 的 slot 重置；
+        3. **已经为空**（``slot_filled=False``）的 slot 也参与本轮重置：只要还存在"没被现有
+           slot 解释"的目标方向，就把它填回去——否则空 slot 永远无法恢复（这是旧实现的 bug）；
+        4. 候选方向一律从"尚未被占用"的目标里选，每填一个就加入占用集合，避免多个 slot
+           同时重置到同一个目标（那样 ``max_pairwise_cosine`` 会回到 1.0，看起来像坍塌）。
 
         返回 ``(reset, emptied)``。
         """
@@ -405,13 +406,15 @@ class PrototypeBank(nn.Module):
         keep = torch.as_tensor(weights) > 0
         rows = unit(targets[keep]) if bool(keep.any()) else torch.zeros(0, self.dim)
         filled = torch.nonzero(self.slot_filled, as_tuple=False).reshape(-1).tolist()
-        if not filled:
-            return reset, emptied
+        empty_slots = [slot for slot in range(self.num_slots)
+                       if not bool(self.slot_filled[slot])]
+        if not filled and not rows.shape[0]:
+            raise RuntimeError("原型库为空，且本轮没有任何目标方向可填充")
 
         usage = self.slot_last_usage
         mean_usage = float(usage[self.slot_filled].mean().item()) if filled else 0.0
-        victims = set()
-        if rows.shape[0]:
+        victims = set(int(slot) for slot in empty_slots)
+        if rows.shape[0] and len(filled) >= 2:
             similarity = unit(self.slots[filled]) @ unit(self.slots[filled]).t()
             for left in range(len(filled)):
                 for right in range(left + 1, len(filled)):
@@ -424,21 +427,24 @@ class PrototypeBank(nn.Module):
         for slot in filled:
             if mean_usage > 0 and float(usage[slot].item()) < min_relative_support * mean_usage:
                 victims.add(int(slot))
-        if len(victims) >= len(filled):
+        if victims and len(victims) >= len(filled) + len(empty_slots):
             victims = set(sorted(victims)[:-1])                     # 至少留一个 slot
 
         with torch.no_grad():
-            survivors = [index for index in filled if index not in victims]
+            taken = [index for index in filled if index not in victims]
             for slot in sorted(victims):
-                if rows.shape[0] and survivors:
-                    explained = (rows @ unit(self.slots[survivors]).t()).max(dim=1).values
+                candidates = []
+                if rows.shape[0]:
+                    if taken:
+                        explained = (rows @ unit(self.slots[taken]).t()).max(dim=1).values
+                    else:
+                        explained = torch.full((rows.shape[0],), -2.0)
                     candidates = [int(index) for index in torch.argsort(explained)
                                   if float(explained[int(index)]) < duplicate_threshold]
-                else:
-                    candidates = list(range(rows.shape[0])) if rows.shape[0] else []
                 if candidates:
                     self.slots[slot].copy_(rows[candidates[0]])
                     self.slot_filled[slot] = True
+                    taken.append(slot)
                     reset.append(int(slot))
                 else:
                     self.slot_filled[slot] = False
@@ -480,7 +486,10 @@ class PrototypeBank(nn.Module):
                                                   * (int(keep_indices.numel()) - 1)))
             assignment = torch.softmax((target_rows @ direction.t()) / self.assignment_temp,
                                        dim=1)
-            coverage = _entropy(assignment.mean(dim=0))
+            # 熵必须是**带梯度**的张量；用 _entropy()（返回 Python float）会让覆盖项变成常数，
+            # lam_cover 完全失效（旧实现如此）。
+            mass = assignment.mean(dim=0)
+            coverage = -(mass * mass.clamp_min(1e-12).log()).sum()
             loss = pull + float(lam_repel) * repel - float(lam_cover) * coverage
             optimizer.zero_grad()
             loss.backward()
@@ -488,7 +497,7 @@ class PrototypeBank(nn.Module):
             with torch.no_grad():
                 parameters.copy_(unit(parameters))
             history.append({"pull": float(pull.item()), "repel": float(repel.item()),
-                            "coverage": float(coverage)})
+                            "coverage": float(coverage.item())})
         with torch.no_grad():
             # 注意：`self.slots[index_tensor].copy_()` 改的是高级索引返回的副本，不是 buffer
             # 本身；必须用 index_copy_ 才真正写回。

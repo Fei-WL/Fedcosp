@@ -48,7 +48,10 @@ from v2.proto_module import (PrototypeBank, check_stat, class_means,  # noqa: E4
 
 SHARED_PREFIXES = ("backbone.", "shared_projection.", "coarse_head.", "prototype_head.")
 PRIVATE_PREFIXES = ("private_adapter.", "fine_head.")
-MODES = ("local_only", "shared_only", "full")
+MODES = ("local_only", "shared_only", "full", "proto_only")
+# 模型异构时的骨干配置池（--hetero）：不同宽度/首层核，输出维度统一 128 以便原型可比
+HETERO_BACKBONES = ({"width": 16, "first_kernel": 16}, {"width": 24, "first_kernel": 32},
+                    {"width": 32, "first_kernel": 48})
 
 STATE_SIDES = {}
 SHARE_BN_BUFFERS = True
@@ -333,9 +336,9 @@ class Server(object):
         if snapshot["bank"] is not None:
             self.bank.load_state_dict(snapshot["bank"])
 
-    def fit(self, mode, weights, use_coarse, use_pem):
+    def fit(self, mode, weights, use_coarse, use_pem, aggregate=True):
         selected = sorted(self.clients)
-        if mode != "local_only":
+        if aggregate:
             self.global_shared = split_state(self.clients[selected[0]].model)[0]
         for round_idx in range(self.rounds):
             started = time.time()
@@ -381,13 +384,15 @@ class Server(object):
                         "  <- best" if improved else ""))
             if bank_report:
                 diag = bank_report["diagnostics"]
-                self.log("      bank: max_cos=%s eff_rank=%.2f slot_share=%s margin=%.2f "
-                         "restarted=%s"
-                         % ("n/a" if diag["max_pairwise_cosine"] is None
+                self.log("      bank: filled=%d max_cos=%s eff_rank=%.2f slot_share=%s "
+                         "margin=%.2f restarted=%s emptied=%s"
+                         % (diag["filled_slots"],
+                            "n/a" if diag["max_pairwise_cosine"] is None
                             else "%+.3f" % diag["max_pairwise_cosine"],
                             diag["effective_rank"],
                             "n/a" if diag["slot_share"] is None else "%.2f" % diag["slot_share"],
-                            diag["margin"], bank_report.get("restarted_slots")))
+                            diag["margin"], bank_report.get("restarted_slots"),
+                            bank_report.get("emptied_slots")))
             if self.patience > 0 and round_idx >= self.min_rounds \
                     and self.rounds_without_improvement >= self.patience:
                 self.log("[early-stop] 第 %d 轮后停止（连续 %d 轮无提升）"
@@ -411,17 +416,25 @@ class Server(object):
 
 # ---------------------------------------------------------------------------------- 装配
 def build_experiment(cfg, base_dir=None, setting=None, clients=None, device_spec="auto",
-                     detach_fine=False):
+                     detach_fine=False, hetero=False):
     loaders = build_client_loaders(cfg, base_dir=base_dir, setting=setting, clients=clients)
     device = resolve_device(device_spec)
     first = loaders[sorted(loaders)[0]]["train"].dataset
     model_cfg = cfg.get("model", {})
     params = dict(model_cfg.get("params", {}))
-    backbone = build_backbone(
-        model_cfg.get("backbone", "smallcnn"),
-        width=int(params.get("width", 24)),
-        out_dim=int(params.get("backbone_out_dim", 128)),
-        dropout=float(params.get("backbone_dropout", 0.0)))
+    out_dim = int(params.get("backbone_out_dim", 128))
+
+    def _make_backbone(position):
+        if hetero:
+            spec = dict(HETERO_BACKBONES[position % len(HETERO_BACKBONES)])
+            return build_backbone(model_cfg.get("backbone", "smallcnn"), out_dim=out_dim,
+                                  dropout=float(params.get("backbone_dropout", 0.0)), **spec)
+        return build_backbone(
+            model_cfg.get("backbone", "smallcnn"),
+            width=int(params.get("width", 24)), out_dim=out_dim,
+            dropout=float(params.get("backbone_dropout", 0.0)))
+
+    backbone = _make_backbone(0)
     with torch.no_grad():
         backbone_dim = int(backbone(torch.zeros(2, first.sequence_length,
                                                 first.num_features)).shape[1])
@@ -433,16 +446,18 @@ def build_experiment(cfg, base_dir=None, setting=None, clients=None, device_spec
                        use_prototype_head=bool(params.get("use_prototype_head", False)),
                        prototype_dim=params.get("prototype_dim"))
     client_models = {}
-    for client_id in sorted(loaders):
+    for position, client_id in enumerate(sorted(loaders)):
         num_classes = len(loaders[client_id]["train"].dataset.class_names)
         model = copy.deepcopy(probe)
+        if hetero and position > 0:
+            model.backbone = _make_backbone(position).to(device)
         model.fine_head = nn.Linear(shared_dim + private_dim, num_classes)
         client_models[client_id] = model
     return loaders, client_models, device, shared_dim
 
 
 def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None,
-        rounds=None, out=None, seed=None, pem=True, detach_fine=False):
+        rounds=None, out=None, seed=None, pem=True, detach_fine=False, hetero=False):
     if mode not in MODES:
         raise ValueError("mode 必须是 %s 之一，收到 %r" % (MODES, mode))
     if rounds is not None:
@@ -459,7 +474,7 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
 
     loaders, client_models, device, shared_dim = build_experiment(
         cfg, base_dir=base_dir, setting=setting, clients=clients, device_spec=device_spec,
-        detach_fine=detach_fine)
+        detach_fine=detach_fine, hetero=hetero)
     normal_index = int(cfg.get("task", {}).get("normal_local_index", 0))
     client_objs = dict((client_id, Client(client_id, client_models[client_id],
                                           loaders[client_id], device, normal_index, cfg))
@@ -473,8 +488,10 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
         for key in weights:
             weights[key] = float(raw.get(key, 0.0))
     bank = None
-    if mode == "full":
-        bank = PrototypeBank(shared_dim, int(fedcosp.get("fault_slots", 4)),
+    first_model = client_objs[sorted(client_objs)[0]].model
+    bank_dim = int(getattr(first_model, "prototype_dim", shared_dim))
+    if mode in ("full", "proto_only"):
+        bank = PrototypeBank(bank_dim, int(fedcosp.get("fault_slots", 4)),
                              assignment_temp=float(fedcosp.get("assignment_temp", 0.1)),
                              seed=int(fedcosp.get("prototype_init_seed", 0)))
     first_client = client_objs[sorted(client_objs)[0]]
@@ -492,17 +509,40 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
            len(private_state), sum(t.numel() for t in private_state.values()),
            state_bytes(shared_state) / 1024.0))
     log("损失权重：%s" % json.dumps(weights, ensure_ascii=False))
-    use_pem = bool(mode == "full" and pem)
+    use_pem = bool(mode in ("full", "proto_only") and pem)
+    aggregate = mode in ("shared_only", "full")
     log("原型头：%s   FedProx mu：%.4f"
         % ("独立 prototype_head" if getattr(first_client.model, "use_prototype_head", False)
            else "复用 shared_projection",
            float(cfg.get("federated", {}).get("fedprox_mu", 0.0) or 0.0)))
+    log("模式：aggregate=%s  PEM=%s  异构骨干=%s" % (aggregate, use_pem, hetero)) 
     log("原型项：%s   fine 梯度回流共享分支：%s   BN 统计量共享：%s"
         % ("开" if use_pem else "关", "否" if detach_fine else "是",
            "是" if SHARE_BN_BUFFERS else "否（FedBN）"))
     server = Server(client_objs, cfg, bank, log)
-    summary = server.fit(mode, weights, use_coarse=(mode == "full"), use_pem=use_pem)
-    summary["config_effective"] = cfg
+    summary = server.fit(mode, weights, use_coarse=(mode == "full"), use_pem=use_pem,
+                         aggregate=aggregate)
+    # 真实生效的运行开关（CLI 覆盖也必须写进来，否则 config_effective.json 无法复现实验）
+    effective = {
+        "mode": mode, "pem": bool(use_pem), "detach_fine": bool(detach_fine),
+        "prototype_head": bool(getattr(first_model, "use_prototype_head", False)),
+        "prototype_dim": int(getattr(first_model, "prototype_dim", shared_dim)),
+        "shared_dim": int(shared_dim), "bank_dim": int(bank_dim),
+        "fault_slots": int(fedcosp.get("fault_slots", 4)),
+        "loss_weights": dict(weights),
+        "fedprox_mu": float(cfg.get("federated", {}).get("fedprox_mu", 0.0) or 0.0),
+        "share_bn_buffers": bool(SHARE_BN_BUFFERS),
+        "local_epochs": int(cfg.get("federated", {}).get("local_epochs", 1)),
+        "learning_rate": float(cfg.get("federated", {}).get("learning_rate", 0.001)),
+        "rounds": int(cfg.get("federated", {}).get("rounds", 0)),
+        "patience": int(cfg.get("evaluation", {}).get("patience", 0) or 0),
+        "seed": cfg.get("seed"),
+        "base_dir": cfg.get("dataset", {}).get("base_dir"),
+        "setting": cfg.get("dataset", {}).get("setting"),
+        "backbone": cfg.get("model", {}).get("backbone"),
+        "backbone_params": dict(cfg.get("model", {}).get("params", {})),
+    }
+    summary["config_effective"] = effective
     summary["meta"] = {"mode": mode, "device": str(device), "shared_dim": shared_dim,
                        "client_fine_classes": dict((cid, client_objs[cid].num_classes)
                                                    for cid in sorted(client_objs))}
@@ -511,9 +551,18 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
         with open(os.path.join(out, "summary.json"), "w", encoding="utf-8") as handle:
             json.dump(summary, handle, ensure_ascii=False, indent=2)
         with open(os.path.join(out, "config_effective.json"), "w", encoding="utf-8") as handle:
-            json.dump(cfg, handle, ensure_ascii=False, indent=2)
+            json.dump(effective, handle, ensure_ascii=False, indent=2)
         with open(os.path.join(out, "run.log"), "w", encoding="utf-8") as handle:
             handle.write("\n".join(lines) + "\n")
+        # 最佳状态落盘（诊断/复评/热启动都需要；原先只在内存里，进程结束就丢）
+        best_state = server.best["state"] if server.best else None
+        if best_state is not None:
+            torch.save({"mode": mode,
+                        "round": None if server.best is None else server.best["round"],
+                        "clients": best_state["clients"],
+                        "bank": best_state.get("bank"),
+                        "config_effective": effective},
+                       os.path.join(out, "best.pt"))
     return summary
 
 
@@ -534,6 +583,7 @@ def main(argv=None):
     parser.add_argument("--balance", type=float, default=None)
     parser.add_argument("--slots", type=int, default=None)
     parser.add_argument("--proto-head", action="store_true", help="原型模块读独立共享投影头")
+    parser.add_argument("--hetero", action="store_true", help="模型异构：每个客户端不同骨干结构")
     parser.add_argument("--proto-dim", type=int, default=None)
     parser.add_argument("--fedprox-mu", type=float, default=None)
     parser.add_argument("--learning-rate", type=float, default=None)
@@ -577,7 +627,8 @@ def main(argv=None):
                                    "%s_seed%s" % (args.mode, args.seed or cfg.get("seed")))
     summary = run(cfg, args.mode, device_spec=args.device, base_dir=args.base_dir,
                   setting=args.setting, clients=clients, rounds=args.rounds, out=out,
-                  seed=args.seed, pem=not args.no_pem, detach_fine=args.detach_fine)
+                  seed=args.seed, pem=not args.no_pem, detach_fine=args.detach_fine,
+                  hetero=args.hetero)
     print("\n产物目录：%s" % os.path.abspath(out))
     print("TEST fine macro-F1=%.4f  worst=%.4f"
           % (summary["test_summary"]["client_macro_f1"],
