@@ -498,6 +498,10 @@ def main(argv=None):
     parser.add_argument("--max-batches", type=int, default=None)
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--device", default="auto")
+    parser.add_argument("--align", type=float, default=None)
+    parser.add_argument("--sep", type=float, default=None)
+    parser.add_argument("--balance", type=float, default=None)
+    parser.add_argument("--slots", type=int, default=None)
     parser.add_argument("--learning-rate", type=float, default=None)
     parser.add_argument("--patience", type=int, default=None)
     parser.add_argument("--out", default=None)
@@ -521,6 +525,13 @@ def main(argv=None):
         cfg.setdefault("evaluation", {})["patience"] = int(args.patience)
     if args.no_bn_share:
         cfg.setdefault("fedcosp", {})["share_bn_buffers"] = False
+    fedcosp = cfg.setdefault("fedcosp", {})
+    weights_cfg = fedcosp.setdefault("loss_weights", {})
+    for key, value in (("align", args.align), ("sep", args.sep), ("balance", args.balance)):
+        if value is not None:
+            weights_cfg[key] = float(value)
+    if args.slots is not None:
+        fedcosp["fault_slots"] = int(args.slots)
     clients = [name.strip() for name in args.clients.split(",")] if args.clients else None
     out = args.out or os.path.join(cfg.get("output_dir", "outputs/v2"),
                                    "%s_seed%s" % (args.mode, args.seed or cfg.get("seed")))
