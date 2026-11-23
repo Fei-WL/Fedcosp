@@ -263,7 +263,8 @@ class PrototypeBank(nn.Module):
         filled = self.slot_filled
         if not bool(filled.any()):
             raise RuntimeError("原型库没有任何非空 slot")
-        similarity = unit(directions) @ unit(self.slots[filled]).t()
+        # 原型库常驻 CPU（服务器侧），客户端方向可能在 GPU 上：按输入设备取一份
+        similarity = unit(directions) @ unit(self.slots[filled]).to(directions.device).t()
         weights = torch.zeros(directions.shape[0], self.num_slots,
                               dtype=torch.float32, device=directions.device)
         weights[:, filled] = torch.softmax(similarity / self.assignment_temp, dim=1)
@@ -349,9 +350,9 @@ class PrototypeBank(nn.Module):
             unknown = set(stats) - set(STAT_KEYS)
             if unknown:
                 raise ValueError("统计量含不允许的键 %s" % sorted(unknown))
-            entry_sum = torch.as_tensor(stats["fault_slot_sum"], dtype=torch.float32)
+            entry_sum = torch.as_tensor(stats["fault_slot_sum"], dtype=torch.float32).detach().cpu()
             entry_count = torch.as_tensor(stats["fault_slot_count"],
-                                          dtype=torch.float32).reshape(-1)
+                                          dtype=torch.float32).reshape(-1).detach().cpu()
             if tuple(entry_sum.shape) != (self.num_slots, self.dim):
                 raise ValueError("fault_slot_sum 形状应为 %s，实际 %s"
                                  % ((self.num_slots, self.dim), tuple(entry_sum.shape)))
