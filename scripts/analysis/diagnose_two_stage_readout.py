@@ -205,10 +205,14 @@ def main(argv=None):
                          "请改用 outputs/confirm/f0b_fed 或 base_fed")
     for client in server.clients.values():
         load_shared_state(client.model, payload["shared_state"])
+    loaded_private = 0
     for client_id, state in (payload.get("private_states") or {}).items():
+        if client_id not in server.clients:          # --clients 子集运行时跳过未构建的客户端
+            continue
         load_private_state(server.clients[client_id].model, state)
-    log("checkpoint 最佳轮次: %s  私有状态客户端数: %d"
-        % (payload.get("round"), len(payload.get("private_states") or {})))
+        loaded_private += 1
+    log("checkpoint 最佳轮次: %s  已装载私有状态客户端 %d/%d"
+        % (payload.get("round"), loaded_private, len(server.clients)))
 
     log("")
     log("收集 TRAIN 类均值（每个客户端一次无梯度遍历）…")
