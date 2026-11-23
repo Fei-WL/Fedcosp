@@ -1,4 +1,4 @@
-"""v2 联邦流程：客户端 / 服务器 / 入口（三种 mode 共用同一份代码）。
+﻿"""v2 联邦流程：客户端 / 服务器 / 入口（三种 mode 共用同一份代码）。
 
 三种 mode（消融就是这个开关）：
 
@@ -22,6 +22,7 @@
 
 import argparse
 import copy
+import hashlib
 import json
 import os
 import sys
@@ -293,10 +294,13 @@ class Client(object):
 
 # ---------------------------------------------------------------------------------- 服务器
 class Server(object):
-    def __init__(self, clients, cfg, bank, log):
+    def __init__(self, clients, cfg, banks, group_of, log):
         self.clients = clients
         self.cfg = cfg
-        self.bank = bank
+        # banks: {group_id: PrototypeBank}；group_of: {client_id: group_id}
+        self.banks = banks
+        self.group_of = group_of
+        self.bank = banks.get(None) if banks else None
         self.log = log
         federated = cfg.get("federated", {})
         self.rounds = int(federated.get("rounds", 100))
@@ -320,21 +324,22 @@ class Server(object):
                 aggregate_client_metrics(coarse))
 
     def snapshot(self):
-        """全体客户端的完整状态（共享+私有）+ 原型库。三个 mode 通用。"""
+        """全体客户端的完整状态（共享+私有）+ 全部原型库。所有 mode 通用。"""
         states = {}
         for client_id, client in sorted(self.clients.items()):
             shared, private = split_state(client.model)
             states[client_id] = {"shared": shared, "private": private}
-        return {"clients": states, "bank": copy.deepcopy(self.bank.state_dict())
-                if self.bank is not None else None}
+        return {"clients": states,
+                "banks": dict((gid, copy.deepcopy(bank.state_dict()))
+                              for gid, bank in self.banks.items()) if self.banks else None}
 
     def restore(self, snapshot):
         # local_only 下共享侧也是各客户端自己训的，所以两侧都必须逐客户端恢复
         for client_id, state in snapshot["clients"].items():
             load_state(self.clients[client_id].model, state["shared"])
             load_state(self.clients[client_id].model, state["private"])
-        if snapshot["bank"] is not None:
-            self.bank.load_state_dict(snapshot["bank"])
+        for gid, state in (snapshot.get("banks") or {}).items():
+            self.banks[gid].load_state_dict(state)
 
     def fit(self, mode, weights, use_coarse, use_pem, aggregate=True):
         selected = sorted(self.clients)
@@ -347,8 +352,8 @@ class Server(object):
                 client = self.clients[client_id]
                 if self.global_shared is not None:
                     load_state(client.model, self.global_shared)
-                results.append(client.train_round(weights, use_coarse,
-                                                  self.bank if use_pem else None,
+                client_bank = self.banks[self.group_of.get(client_id)] if use_pem else None
+                results.append(client.train_round(weights, use_coarse, client_bank,
                                                   reference_shared=self.global_shared,
                                                   fedprox_mu=self.fedprox_mu))
             if self.global_shared is not None:
@@ -360,8 +365,15 @@ class Server(object):
                     load_state(self.clients[client_id].model, self.global_shared)
             bank_report = None
             if use_pem:
-                stats_list = [self.clients[cid].collect_stats(self.bank) for cid in selected]
-                bank_report = self.bank.update_from_stats(stats_list, mode="statistical")
+                bank_report = {}
+                for gid, bank in self.banks.items():
+                    group_clients = [cid for cid in selected if self.group_of.get(cid) == gid]
+                    if not group_clients:
+                        continue
+                    stats_list = [self.clients[cid].collect_stats(bank)
+                                  for cid in group_clients]
+                    bank_report[gid] = bank.update_from_stats(stats_list, mode="statistical")
+                    self.log("      [group %s] %d 客户端" % (gid, len(group_clients)))
 
             per_client, summary, _coarse, coarse_summary = self.summarize("val")
             metric = float(summary[self.selection_metric])
@@ -375,24 +387,26 @@ class Server(object):
                 / max(1, sum(item["trained_samples"] for item in results))
             record = {"round": round_idx, "train_loss": train_loss, "val": summary,
                       "val_per_client": per_client,
-                      "bank": bank_report["diagnostics"] if bank_report else None,
+                      "bank": dict((gid, report["diagnostics"])
+                                   for gid, report in bank_report.items())
+                      if bank_report else None,
                       "seconds": round(time.time() - started, 2)}
             self.history.append(record)
             self.log("[r%3d] loss=%.4f  VAL fine=%.4f  coarse=%.4f  %.1fs%s"
                      % (round_idx, train_loss, metric,
                         float(coarse_summary[self.selection_metric]), record["seconds"],
                         "  <- best" if improved else ""))
-            if bank_report:
-                diag = bank_report["diagnostics"]
-                self.log("      bank: filled=%d max_cos=%s eff_rank=%.2f slot_share=%s "
+            for gid, report in (bank_report or {}).items():
+                diag = report["diagnostics"]
+                self.log("      bank[%s]: filled=%d max_cos=%s eff_rank=%.2f slot_share=%s "
                          "margin=%.2f restarted=%s emptied=%s"
-                         % (diag["filled_slots"],
+                         % (gid, diag["filled_slots"],
                             "n/a" if diag["max_pairwise_cosine"] is None
                             else "%+.3f" % diag["max_pairwise_cosine"],
                             diag["effective_rank"],
                             "n/a" if diag["slot_share"] is None else "%.2f" % diag["slot_share"],
-                            diag["margin"], bank_report.get("restarted_slots"),
-                            bank_report.get("emptied_slots")))
+                            diag["margin"], report.get("restarted_slots"),
+                            report.get("emptied_slots")))
             if self.patience > 0 and round_idx >= self.min_rounds \
                     and self.rounds_without_improvement >= self.patience:
                 self.log("[early-stop] 第 %d 轮后停止（连续 %d 轮无提升）"
@@ -410,7 +424,8 @@ class Server(object):
                 "best_val": self.best["val"], "test_per_client": per_client,
                 "test_summary": summary, "test_coarse_per_client": coarse,
                 "test_coarse_summary": coarse_summary, "history": self.history,
-                "bank_summary": self.bank.public_summary() if use_pem else None,
+                "bank_summary": dict((gid, bank.public_summary())
+                                     for gid, bank in self.banks.items()) if use_pem else None,
                 "num_examples": dict((cid, self.clients[cid].num_examples) for cid in selected)}
 
 
@@ -487,13 +502,35 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
         raw = dict(fedcosp.get("loss_weights", {}))
         for key in weights:
             weights[key] = float(raw.get(key, 0.0))
-    bank = None
+    # 按 class_names 签名把客户端分成"标签共享组"：组内 fine 语义一致，组间只共享父语义。
+    # 服务器只拿到组 id 与组内 fine 类数（不拿类名），用于决定每组原型槽位数。
+    signatures, group_of, group_sizes = {}, {}, {}
+    for client_id in sorted(client_objs):
+        names = tuple(client_objs[client_id].class_names)
+        gid = hashlib.sha1("|".join(names).encode("utf-8")).hexdigest()[:8]
+        signatures.setdefault(gid, names)
+        group_of[client_id] = gid
+        group_sizes[gid] = max(1, len(names) - 1)          # 组内 fault 类数
+    group_mode = bool(fedcosp.get("group_prototypes", False)) and mode in ("full", "proto_only")
+    if not group_mode:
+        group_of = dict((client_id, None) for client_id in client_objs)
+
+    banks = {}
     first_model = client_objs[sorted(client_objs)[0]].model
     bank_dim = int(getattr(first_model, "prototype_dim", shared_dim))
     if mode in ("full", "proto_only"):
-        bank = PrototypeBank(bank_dim, int(fedcosp.get("fault_slots", 4)),
-                             assignment_temp=float(fedcosp.get("assignment_temp", 0.1)),
-                             seed=int(fedcosp.get("prototype_init_seed", 0)))
+        slots = int(fedcosp.get("fault_slots", 4))
+        init_seed = int(fedcosp.get("prototype_init_seed", 0))
+        if group_mode:
+            for position, gid in enumerate(sorted(group_sizes)):
+                banks[gid] = PrototypeBank(
+                    bank_dim, min(slots, group_sizes[gid]),
+                    assignment_temp=float(fedcosp.get("assignment_temp", 0.1)),
+                    seed=init_seed + position)
+        else:
+            banks[None] = PrototypeBank(
+                bank_dim, slots, assignment_temp=float(fedcosp.get("assignment_temp", 0.1)),
+                seed=init_seed)
     first_client = client_objs[sorted(client_objs)[0]]
     shared_state, private_state = split_state(first_client.model)
     log("=" * 78)
@@ -519,7 +556,12 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
     log("原型项：%s   fine 梯度回流共享分支：%s   BN 统计量共享：%s"
         % ("开" if use_pem else "关", "否" if detach_fine else "是",
            "是" if SHARE_BN_BUFFERS else "否（FedBN）"))
-    server = Server(client_objs, cfg, bank, log)
+    if banks:
+        log("原型库：%s（组数 %d；槽位 %s）"
+            % ("按标签组分开" if group_mode else "全局一个",
+               len(group_sizes) if group_mode else 1,
+               {gid: bank.num_slots for gid, bank in banks.items()}))
+    server = Server(client_objs, cfg, banks, group_of, log)
     summary = server.fit(mode, weights, use_coarse=(mode == "full"), use_pem=use_pem,
                          aggregate=aggregate)
     # 真实生效的运行开关（CLI 覆盖也必须写进来，否则 config_effective.json 无法复现实验）
@@ -529,6 +571,10 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
         "prototype_dim": int(getattr(first_model, "prototype_dim", shared_dim)),
         "shared_dim": int(shared_dim), "bank_dim": int(bank_dim),
         "fault_slots": int(fedcosp.get("fault_slots", 4)),
+        "group_prototypes": bool(group_mode),
+        "num_label_groups": int(len(group_sizes)) if group_mode else 1,
+        "group_client_counts": dict((gid, sum(1 for cid in group_of if group_of[cid] == gid))
+                                    for gid in (group_sizes if group_mode else [None])),
         "loss_weights": dict(weights),
         "fedprox_mu": float(cfg.get("federated", {}).get("fedprox_mu", 0.0) or 0.0),
         "share_bn_buffers": bool(SHARE_BN_BUFFERS),
@@ -584,6 +630,8 @@ def main(argv=None):
     parser.add_argument("--slots", type=int, default=None)
     parser.add_argument("--proto-head", action="store_true", help="原型模块读独立共享投影头")
     parser.add_argument("--hetero", action="store_true", help="模型异构：每个客户端不同骨干结构")
+    parser.add_argument("--group-prototypes", action="store_true",
+                        help="按标签共享组分别维护原型库（组内 fine 语义一致，组间只共享父语义）")
     parser.add_argument("--proto-dim", type=int, default=None)
     parser.add_argument("--fedprox-mu", type=float, default=None)
     parser.add_argument("--learning-rate", type=float, default=None)
@@ -616,6 +664,8 @@ def main(argv=None):
             weights_cfg[key] = float(value)
     if args.slots is not None:
         fedcosp["fault_slots"] = int(args.slots)
+    if args.group_prototypes:
+        cfg.setdefault("fedcosp", {})["group_prototypes"] = True
     if args.proto_head:
         cfg.setdefault("model", {}).setdefault("params", {})["use_prototype_head"] = True
     if args.proto_dim is not None:
