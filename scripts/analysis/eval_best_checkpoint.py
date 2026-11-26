@@ -77,7 +77,7 @@ def main():
               "best_round": ckpt.get("round"), "per_client": {}, "splits": {}}
 
     for client_id in sorted(loaders):
-        model = client_models[client_id]
+        model = client_models[client_id].to(device)
         state = ckpt_clients[client_id]
         load_state(model, state["shared"])
         load_state(model, state["private"])
