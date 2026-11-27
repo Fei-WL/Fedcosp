@@ -795,6 +795,8 @@ def main(argv=None):
     parser.add_argument("--motif", action="store_true",
                         help="启用 M1 motif 组合原型模块（替换旧 PrototypeBank）")
     parser.add_argument("--motif-slots", type=int, default=None)
+    parser.add_argument("--motif-random", action="store_true",
+                        help="motif 槽位冻结在冷启动初始化（对照：检验是否只是任意固定锚）")
     parser.add_argument("--fedprox-mu", type=float, default=None)
     parser.add_argument("--learning-rate", type=float, default=None)
     parser.add_argument("--patience", type=int, default=None)
@@ -837,6 +839,8 @@ def main(argv=None):
         motif_cfg["enabled"] = True
         if args.motif_slots is not None:
             motif_cfg["num_slots"] = int(args.motif_slots)
+        if args.motif_random:
+            motif_cfg["random"] = True
     if args.proto_head:
         cfg.setdefault("model", {}).setdefault("params", {})["use_prototype_head"] = True
     if args.proto_dim is not None:
