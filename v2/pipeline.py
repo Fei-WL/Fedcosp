@@ -765,6 +765,7 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
                         "round": None if server.best is None else server.best["round"],
                         "clients": best_state["clients"],
                         "bank": best_state.get("bank"),
+                        "motif": best_state.get("motif"),
                         "config_effective": effective},
                        os.path.join(out, "best.pt"))
     return summary
