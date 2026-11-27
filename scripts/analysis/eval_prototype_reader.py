@@ -85,6 +85,10 @@ def main():
     parser.add_argument("--run-dir", required=True)
     parser.add_argument("--out", default=None)
     parser.add_argument("--device", default="auto")
+    parser.add_argument("--col-ratio", type=float, default=None)
+    parser.add_argument("--eps", type=float, default=None)
+    parser.add_argument("--top-k", type=int, default=0)
+    parser.add_argument("--tag", type=str, default="")
     args = parser.parse_args()
 
     cfg = load_config(args.config)
@@ -102,9 +106,10 @@ def main():
     else:
         print("[warn] best.pt 没有 motif 状态，槽位用初始化值（只能看读出是否可工作）")
     slots = unit_rows(bank.slots.to(device))
-    eps = float(motif_cfg.get("eps", 0.05))
+    eps = float(args.eps if args.eps is not None else motif_cfg.get("eps", 0.05))
     iters = int(motif_cfg.get("ot_iters", 10))
-    col_ratio = float(motif_cfg.get("col_ratio", 0.8))
+    col_ratio = float(args.col_ratio if args.col_ratio is not None
+                      else motif_cfg.get("col_ratio", 0.8))
 
     # 1) 每个客户端的 TRAIN 统计
     stats = {}
@@ -124,6 +129,13 @@ def main():
             continue
         cost = ot_cost(decomp["residual"], slots)
         comp = sinkhorn_with_dustbin(cost, col_ratio=col_ratio, eps=eps, iters=iters)
+        if args.top_k and args.top_k > 0 and args.top_k < comp.shape[1]:
+            k = int(args.top_k)
+            vals, idx = torch.topk(comp, k, dim=1)
+            sparse = torch.zeros_like(comp)
+            sparse.scatter_(1, idx, vals)
+            sparse = sparse / sparse.sum(dim=1, keepdim=True).clamp_min(1e-8)
+            comp = sparse
         stats[client_id] = {
             "desc": desc, "model": model, "num_classes": num_classes,
             "normal": decomp["normal"], "d": decomp["d"],
@@ -272,11 +284,38 @@ def main():
               % (name, summary[name]["client_mean_all"], summary[name]["client_mean_seen"],
                  "n/a" if not vals_un else "%.4f" % summary[name]["client_mean_unseen"]))
 
+    # 组合一致性 Δ_comp 与稀疏度统计
+    comp_metrics = {}
+    for group_key, gclients in groups.items():
+        rows = []
+        for cid in gclients:
+            for c, vec in stats[cid]["comp"].items():
+                rows.append((c, vec.detach().cpu()))
+        if len(rows) < 2:
+            continue
+        same, diff = [], []
+        for i in range(len(rows)):
+            for j in range(i + 1, len(rows)):
+                ci, vi = rows[i]
+                cj, vj = rows[j]
+                u = float(vi @ vj / (vi.norm() * vj.norm() + 1e-8))
+                (same if ci == cj else diff).append(u)
+        if same and diff:
+            comp_metrics[str(group_key)] = {
+                "same_class_sim": round(float(np.mean(same)), 4),
+                "cross_class_sim": round(float(np.mean(diff)), 4),
+                "delta_comp": round(float(np.mean(same) - np.mean(diff)), 4)}
+    if comp_metrics:
+        print("[composition] " + json.dumps(comp_metrics, ensure_ascii=False))
+
     if args.out:
         os.makedirs(os.path.dirname(args.out), exist_ok=True)
         with open(args.out, "w", encoding="utf-8") as handle:
-            json.dump({"per_client": results, "summary": summary}, handle,
-                      ensure_ascii=False, indent=2)
+            json.dump({"per_client": results, "summary": summary,
+                       "composition": comp_metrics,
+                       "ot": {"col_ratio": col_ratio, "eps": eps,
+                              "top_k": args.top_k}},
+                      handle, ensure_ascii=False, indent=2)
         print("saved", args.out)
 
 
