@@ -46,6 +46,9 @@ from v2.model import FedCoSPNet  # noqa: E402
 from v2.proto_module import (PrototypeBank, check_stat, class_means,  # noqa: E402
                              prototype_contrastive_loss, slot_stats_from_directions,
                              two_stage_directions)
+from v2.motif_module import (PersistentMotifBank, composition_similarity,  # noqa: E402
+                             motify_loss, ot_cost, sinkhorn_with_dustbin,
+                             slot_stats_from_composition, two_level_decompose)
 
 SHARED_PREFIXES = ("backbone.", "shared_projection.", "coarse_head.", "prototype_head.")
 PRIVATE_PREFIXES = ("private_adapter.", "fine_head.")
@@ -142,6 +145,13 @@ class Client(object):
         self.learning_rate = float(federated.get("learning_rate", 0.001))
         self.weight_decay = float(federated.get("weight_decay", 0.0))
         self.num_examples = len(loaders["train"].dataset)
+        motif = cfg.get("fedcosp", {}).get("motif", {})
+        self.motif_eps = float(motif.get("eps", 0.05))
+        self.motif_ot_iters = int(motif.get("ot_iters", 20))
+        self.motif_col_ratio = float(motif.get("col_ratio", 0.8))
+        self.motif_lam_rec = float(motif.get("lam_rec", 0.1))
+        self.motif_lam_sparse = float(motif.get("lam_sparse", 0.01))
+        self.motif_lam_cover = float(motif.get("lam_cover", 0.01))
 
     def _optimizer(self):
         parameters = [p for p in self.model.parameters() if p.requires_grad]
@@ -158,7 +168,8 @@ class Client(object):
                                    weight_decay=self.weight_decay)
         raise ValueError("不支持的优化器 %r" % self.optimizer_name)
 
-    def train_round(self, weights, use_coarse, bank, reference_shared=None, fedprox_mu=0.0):
+    def train_round(self, weights, use_coarse, bank, reference_shared=None,
+                    fedprox_mu=0.0, motif_bank=None):
         self.model.train()
         optimizer = self._optimizer()
         reference = None
@@ -166,8 +177,9 @@ class Client(object):
             reference = dict((name, tensor.to(self.device))
                              for name, tensor in reference_shared.items()
                              if name in _shared_names(self.model))
-        totals = {"loss": 0.0, "fine": 0.0, "coarse": 0.0, "pem": 0.0}
+        totals = {"loss": 0.0, "fine": 0.0, "coarse": 0.0, "pem": 0.0, "motif": 0.0}
         seen, pem_batches, pem_skipped = 0, 0, 0
+        motif_batches = 0
         for _epoch in range(self.local_epochs):
             for step, batch in enumerate(self.loaders["train"]):
                 if self.max_batches and step >= self.max_batches:
@@ -213,6 +225,28 @@ class Client(object):
                     else:
                         pem_skipped += 1
 
+                if motif_bank is not None:
+                    embedding = outputs.get("prototype_embedding",
+                                            outputs["shared_embedding"])
+                    means, ids, counts = class_means(embedding, target,
+                                                     self.num_classes)
+                    decomp = two_level_decompose(means, ids, counts,
+                                                 self.normal_index)
+                    if decomp is not None:
+                        cost = ot_cost(decomp["residual"], motif_bank.slots)
+                        composition = sinkhorn_with_dustbin(
+                            cost, col_ratio=self.motif_col_ratio,
+                            eps=self.motif_eps,
+                            iters=self.motif_ot_iters).detach()
+                        motif_loss, _motif_parts = motify_loss(
+                            decomp, motif_bank, composition,
+                            lam_rec=self.motif_lam_rec,
+                            lam_sparse=self.motif_lam_sparse,
+                            lam_cover=self.motif_lam_cover)
+                        loss = loss + motif_loss
+                        totals["motif"] += float(motif_loss.detach().item())
+                        motif_batches += 1
+
                 if reference is not None:
                     distance = loss.new_zeros(())
                     for name, parameter in self.model.named_parameters():
@@ -228,10 +262,11 @@ class Client(object):
             raise RuntimeError("%s 本轮没有训练样本" % self.client_id)
         return {"client_id": self.client_id, "num_examples": self.num_examples,
                 "trained_samples": seen, "pem_batches": pem_batches,
-                "pem_skipped": pem_skipped,
+                "pem_skipped": pem_skipped, "motif_batches": motif_batches,
                 "loss": totals["loss"] / seen, "fine": totals["fine"] / seen,
                 "coarse": totals["coarse"] / seen,
-                "pem": totals["pem"] / max(1, pem_batches)}
+                "pem": totals["pem"] / max(1, pem_batches),
+                "motif": totals["motif"] / max(1, motif_batches)}
 
     @torch.no_grad()
     def collect_stats(self, bank):
@@ -261,6 +296,50 @@ class Client(object):
         stats = slot_stats_from_directions(directions, fault_counts, bank)
         check_stat(stats, bank)
         return stats
+
+    @torch.no_grad()
+    def collect_motif_stats(self, motif_bank):
+        """无梯度遍历 TRAIN，返回 motif 槽位统计与组内组合权重（上行包）。"""
+        self.model.eval()
+        proto_dim = getattr(self.model, "prototype_dim", self.model.shared_dim)
+        sums = torch.zeros(self.num_classes, proto_dim, device=self.device)
+        counts = torch.zeros(self.num_classes, device=self.device)
+        for step, batch in enumerate(self.loaders["train"]):
+            if self.max_batches and step >= self.max_batches:
+                break
+            x, local_y, _semantic_y, mask = batch
+            x = x.to(self.device, non_blocking=True)
+            mask = mask.to(self.device, non_blocking=True)
+            if hasattr(self.model, "embed_prototype"):
+                shared = self.model.embed_prototype(x, mask)
+            else:
+                shared, _private = self.model.embed(x, mask)
+            labels = local_y.reshape(-1).long().to(self.device)
+            sums.index_add_(0, labels, shared.detach())
+            counts.index_add_(0, labels, torch.ones_like(labels, dtype=torch.float32))
+        present = [index for index in range(self.num_classes) if float(counts[index]) > 0]
+        if len(present) < 3:
+            return None
+        means = torch.stack([sums[index] / counts[index] for index in present], dim=0)
+        decomp = two_level_decompose(means, present,
+                                     torch.stack([counts[index] for index in present]),
+                                     self.normal_index)
+        if decomp is None:
+            return None
+        cost = ot_cost(decomp["residual"], motif_bank.slots)
+        composition = sinkhorn_with_dustbin(
+            cost, col_ratio=self.motif_col_ratio, eps=self.motif_eps,
+            iters=self.motif_ot_iters)
+        stats = slot_stats_from_composition(decomp["residual"], composition,
+                                            decomp["fault_counts"])
+        return {"dirs": stats["dirs"].detach().cpu(),
+                "mass": stats["mass"].detach().cpu(),
+                "kappa": stats["kappa"].detach().cpu(),
+                "composition": composition.detach().cpu(),
+                "fault_ids": decomp["fault_ids"],
+                "normal": decomp["normal"].detach().cpu(),
+                "d": decomp["d"].detach().cpu(),
+                "gamma": decomp["gamma"].detach().cpu()}
 
     @torch.no_grad()
     def evaluate(self, split):
@@ -294,11 +373,13 @@ class Client(object):
 
 # ---------------------------------------------------------------------------------- 服务器
 class Server(object):
-    def __init__(self, clients, cfg, banks, group_of, log):
+    def __init__(self, clients, cfg, banks, group_of, log, motif_bank=None):
         self.clients = clients
         self.cfg = cfg
         # banks: {group_id: PrototypeBank}；group_of: {client_id: group_id}
         self.banks = banks
+        self.motif_bank = motif_bank
+        self.motif_random = bool(cfg.get("fedcosp", {}).get("motif", {}).get("random", False))
         self.group_of = group_of
         self.bank = banks.get(None) if banks else None
         self.log = log
@@ -336,7 +417,9 @@ class Server(object):
             states[client_id] = {"shared": shared, "private": private}
         return {"clients": states,
                 "banks": dict((gid, copy.deepcopy(bank.state_dict()))
-                              for gid, bank in self.banks.items()) if self.banks else None}
+                              for gid, bank in self.banks.items()) if self.banks else None,
+                "motif": (copy.deepcopy(self.motif_bank.state_dict())
+                          if self.motif_bank is not None else None)}
 
     def restore(self, snapshot):
         # local_only 下共享侧也是各客户端自己训的，所以两侧都必须逐客户端恢复
@@ -345,8 +428,10 @@ class Server(object):
             load_state(self.clients[client_id].model, state["private"])
         for gid, state in (snapshot.get("banks") or {}).items():
             self.banks[gid].load_state_dict(state)
+        if self.motif_bank is not None and snapshot.get("motif") is not None:
+            self.motif_bank.load_state_dict(snapshot["motif"])
 
-    def fit(self, mode, weights, use_coarse, use_pem, aggregate=True):
+    def fit(self, mode, weights, use_coarse, use_pem, aggregate=True, motif_bank=None):
         selected = sorted(self.clients)
         if aggregate:
             self.global_shared = split_state(self.clients[selected[0]].model)[0]
@@ -360,7 +445,8 @@ class Server(object):
                 client_bank = self.banks[self.group_of.get(client_id)] if use_pem else None
                 results.append(client.train_round(weights, use_coarse, client_bank,
                                                   reference_shared=self.global_shared,
-                                                  fedprox_mu=self.fedprox_mu))
+                                                  fedprox_mu=self.fedprox_mu,
+                                                  motif_bank=motif_bank))
             if self.global_shared is not None:
                 weights_by_samples = [item["num_examples"] for item in results]
                 states = [split_state(self.clients[item["client_id"]].model)[0]
@@ -380,6 +466,41 @@ class Server(object):
                     bank_report[gid] = bank.update_from_stats(stats_list, mode="statistical")
                     self.log("      [group %s] %d 客户端" % (gid, len(group_clients)))
 
+            motif_report = None
+            if motif_bank is not None:
+                stats_list, comps, fids = [], {}, {}
+                for client_id in selected:
+                    stats = self.clients[client_id].collect_motif_stats(motif_bank)
+                    if stats is None:
+                        continue
+                    stats_list.append(stats)
+                    comps[client_id] = stats["composition"]
+                    fids[client_id] = stats["fault_ids"]
+                if stats_list:
+                    update = ({"updated": False, "random": True}
+                              if self.motif_random else motif_bank.update(stats_list))
+                    sims = {}
+                    for gid in sorted(set(self.group_of.get(cid) for cid in comps)):
+                        group_clients = [cid for cid in comps
+                                         if self.group_of.get(cid) == gid]
+                        if len(group_clients) < 2:
+                            continue
+                        group_sims = composition_similarity(
+                            dict((cid, comps[cid]) for cid in group_clients),
+                            dict((cid, fids[cid]) for cid in group_clients))
+                        if group_sims:
+                            sims[gid] = round(float(np.mean(list(group_sims.values()))), 4)
+                    mass = torch.stack([s["mass"] for s in stats_list]).sum(dim=0)
+                    kappa = torch.stack([s["kappa"] for s in stats_list]).mean(dim=0)
+                    diagnostics = motif_bank.diagnostics(mass=mass, kappa=kappa)
+                    motif_report = {"update": update, "diagnostics": diagnostics,
+                                    "composition_sim_group": sims}
+                    self.log("      [motif] slots=%d max_cos=%.3f eff_rank=%.2f "
+                             "empty=%d share=%s composition_sim=%s"
+                             % (diagnostics["num_slots"], diagnostics["max_cos"],
+                                diagnostics["eff_rank"], diagnostics["empty_slots"],
+                                diagnostics.get("slot_share"), sims))
+
             per_client, summary, _coarse, coarse_summary = self.summarize("val")
             metric = float(summary[self.selection_metric])
             improved = self.best is None or metric > self.best["val"]
@@ -395,6 +516,7 @@ class Server(object):
                       "bank": dict((gid, report["diagnostics"])
                                    for gid, report in bank_report.items())
                       if bank_report else None,
+                      "motif": motif_report,
                       "seconds": round(time.time() - started, 2)}
             self.history.append(record)
             self.log("[r%3d] loss=%.4f  VAL fine=%.4f  coarse=%.4f  %.1fs%s"
@@ -549,6 +671,17 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
                 bank_dim, slots, assignment_temp=float(fedcosp.get("assignment_temp", 0.1)),
                 seed=init_seed)
     first_client = client_objs[sorted(client_objs)[0]]
+    motif_cfg = fedcosp.get("motif", {})
+    motif_enabled = bool(motif_cfg.get("enabled", False))
+    motif_bank = None
+    if motif_enabled:
+        # motif 模式下不再使用旧 PrototypeBank，避免两条原型路径叠加
+        banks = {}
+        motif_bank = PersistentMotifBank(
+            int(getattr(first_client.model, "prototype_dim", shared_dim)),
+            int(motif_cfg.get("num_slots", 8)),
+            seed=int(motif_cfg.get("init_seed", 0)),
+            ema=float(motif_cfg.get("ema", 0.9)))
     shared_state, private_state = split_state(first_client.model)
     log("=" * 78)
     log("v2 联邦：mode=%s  客户端=%d  骨干=%s(width=%s, out=%s)"
@@ -563,7 +696,7 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
            len(private_state), sum(t.numel() for t in private_state.values()),
            state_bytes(shared_state) / 1024.0))
     log("损失权重：%s" % json.dumps(weights, ensure_ascii=False))
-    use_pem = bool(mode in ("full", "proto_only") and pem)
+    use_pem = bool(mode in ("full", "proto_only") and pem and not motif_enabled)
     aggregate = mode in ("shared_only", "full")
     log("原型头：%s   FedProx mu：%.4f"
         % ("独立 prototype_head" if getattr(first_client.model, "use_prototype_head", False)
@@ -573,15 +706,18 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
     log("原型项：%s   fine 梯度回流共享分支：%s   BN 统计量共享：%s"
         % ("开" if use_pem else "关", "否" if detach_fine else "是",
            "是" if SHARE_BN_BUFFERS else "否（FedBN）"))
+    if motif_enabled:
+        log("motif：M1 开关=开，num_slots=%d（旧原型库禁用）"
+            % int(motif_cfg.get("num_slots", 8)))
     if banks:
         log("原型库：%s（组数 %d；槽位 %s）"
             % ("每客户端各自一套（不共享）" if local_proto
                else ("按标签组分开" if group_mode else "全局一个"),
                len(group_sizes) if group_mode else 1,
                {gid: bank.num_slots for gid, bank in banks.items()}))
-    server = Server(client_objs, cfg, banks, group_of, log)
+    server = Server(client_objs, cfg, banks, group_of, log, motif_bank=motif_bank)
     summary = server.fit(mode, weights, use_coarse=(mode == "full"), use_pem=use_pem,
-                         aggregate=aggregate)
+                         aggregate=aggregate, motif_bank=motif_bank)
     # 真实生效的运行开关（CLI 覆盖也必须写进来，否则 config_effective.json 无法复现实验）
     effective = {
         "mode": mode, "pem": bool(use_pem), "detach_fine": bool(detach_fine),
@@ -589,6 +725,7 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
         "prototype_dim": int(getattr(first_model, "prototype_dim", shared_dim)),
         "shared_dim": int(shared_dim), "bank_dim": int(bank_dim),
         "fault_slots": int(fedcosp.get("fault_slots", 4)),
+        "motif": dict(motif_cfg) if motif_enabled else None,
         "group_prototypes": bool(group_mode),
         "num_label_groups": int(len(group_sizes)) if group_mode else 1,
         "group_client_counts": dict((gid, sum(1 for cid in group_of if group_of[cid] == gid))
@@ -655,6 +792,9 @@ def main(argv=None):
     parser.add_argument("--group-prototypes", action="store_true",
                         help="按标签共享组分别维护原型库（组内 fine 语义一致，组间只共享父语义）")
     parser.add_argument("--proto-dim", type=int, default=None)
+    parser.add_argument("--motif", action="store_true",
+                        help="启用 M1 motif 组合原型模块（替换旧 PrototypeBank）")
+    parser.add_argument("--motif-slots", type=int, default=None)
     parser.add_argument("--fedprox-mu", type=float, default=None)
     parser.add_argument("--learning-rate", type=float, default=None)
     parser.add_argument("--patience", type=int, default=None)
@@ -692,6 +832,11 @@ def main(argv=None):
         cfg.setdefault("fedcosp", {})["local_prototypes"] = True
     if args.group_prototypes:
         cfg.setdefault("fedcosp", {})["group_prototypes"] = True
+    if args.motif or args.motif_slots is not None:
+        motif_cfg = cfg.setdefault("fedcosp", {}).setdefault("motif", {})
+        motif_cfg["enabled"] = True
+        if args.motif_slots is not None:
+            motif_cfg["num_slots"] = int(args.motif_slots)
     if args.proto_head:
         cfg.setdefault("model", {}).setdefault("params", {})["use_prototype_head"] = True
     if args.proto_dim is not None:

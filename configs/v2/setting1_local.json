@@ -31,6 +31,19 @@
       "align": 0.1,
       "sep": 0.1,
       "balance": 0.05
+    },
+    "motif": {
+      "enabled": false,
+      "num_slots": 16,
+      "eps": 0.05,
+      "ot_iters": 20,
+      "col_ratio": 0.8,
+      "lam_rec": 0.1,
+      "lam_sparse": 0.01,
+      "lam_cover": 0.01,
+      "ema": 0.9,
+      "init_seed": 0,
+      "random": false
     }
   },
   "dataloader": {
