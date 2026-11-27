@@ -467,7 +467,10 @@ class Server(object):
                     self.log("      [group %s] %d 客户端" % (gid, len(group_clients)))
 
             motif_report = None
-            if motif_bank is not None:
+            stats_every = int(cfg.get("fedcosp", {}).get("motif", {}).get("stats_every", 5))
+            do_motif_stats = motif_bank is not None and (
+                round_idx % max(1, stats_every) == 0 or round_idx == self.rounds - 1)
+            if do_motif_stats:
                 stats_list, comps, fids = [], {}, {}
                 for client_id in selected:
                     stats = self.clients[client_id].collect_motif_stats(motif_bank)
