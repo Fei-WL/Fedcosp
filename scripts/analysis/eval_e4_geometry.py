@@ -137,7 +137,7 @@ def main():
                                             [float(v) for v in decomp["gamma"]])),
                           "comp": dict(zip(decomp["fault_ids"], comp))})
         data[cid] = entry
-        groups[tuple(desc["class_names"])].append(cid)
+        groups.setdefault(tuple(desc["class_names"]), []).append(cid)
 
     def peers_of(cid):
         return [p for p in groups[tuple(data[cid]["desc"]["class_names"])] if p != cid]
