@@ -272,7 +272,8 @@ def main():
             other_seen = [c for c in seen if c != holdout]
             seen_cos = unit_rows(e["feat_va"].to(device)) @ unit_rows(
                 torch.stack([own_proto(cid, c) for c in other_seen])).t()
-            un_cos = unit_rows(e["feat_va"].to(device)) @ unit_rows(proto)
+            un_cos = (unit_rows(e["feat_va"].to(device))
+                      @ unit_rows(proto.unsqueeze(0)).t()).squeeze(1)
             r = un_cos.max(dim=1).values - seen_cos.max(dim=1).values
             y = e["y_va"].numpy()
             label = (y == holdout)
