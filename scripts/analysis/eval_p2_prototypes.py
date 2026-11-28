@@ -230,7 +230,8 @@ def main():
         # hybrid λ：variant 形如 hybrid25 / hybrid50 / hybrid100
         if variant.startswith("hybrid"):
             lam = float(variant.split("hybrid")[1]) / 100.0
-            proto = donor + lam * unit_rows(motif.unsqueeze(0)).squeeze(0)
+            proto = (donor.to(device)
+                     + lam * unit_rows(motif.unsqueeze(0)).squeeze(0))
         return space, unit_rows(proto.unsqueeze(0)).squeeze(0).to(device)
 
     def local_seen_proto(cid):
