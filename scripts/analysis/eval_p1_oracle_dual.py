@@ -356,8 +356,8 @@ def main():
                 continue
             ratios.append(float(decomp["gamma"][pos]) / p["gamma"])
         alpha = float(np.median(ratios)) if ratios else 1.0
-        proto = (decomp["normal"] + alpha * peer["gamma"] * decomp["d"]
-                 + peer["a"] @ slots)
+        proto = (decomp["normal"].to(device) + alpha * peer["gamma"] * decomp["d"].to(device)
+                 + peer["a"].to(device) @ slots)
         return proto, e["y_val"]
 
     def calibrate_dual(client_id, variant):
