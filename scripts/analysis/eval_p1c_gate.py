@@ -293,6 +293,25 @@ def main():
             return None
         return {"m": float(np.median(fold_vals)), "folds": len(fold_vals)}
 
+    # ---- 预先校准所有客户端（供全局/组级 fallback 与收缩）----
+    all_calib, key_of = {}, {}
+    for cid in sorted(data):
+        all_calib[cid] = {v: calibrate_gate(cid, v) for v in ("target", "direct", "motif")}
+        key_of[cid] = tuple(data[cid]["desc"]["class_names"])
+    global_medians, group_medians = {}, {}
+    for variant in ("target", "direct", "motif"):
+        vals = [all_calib[cid][variant]["m"] for cid in data
+                if all_calib[cid][variant] is not None]
+        global_medians[variant] = float(np.median(vals)) if vals else 0.0
+        gm = {}
+        for key, cids in groups.items():
+            vv = [all_calib[cid][variant]["m"] for cid in cids
+                  if all_calib[cid][variant] is not None]
+            if len(vv) >= 2:
+                gm[key] = float(np.median(vv))
+        group_medians[variant] = gm
+    print("global fallback m:", {k: round(v, 3) for k, v in global_medians.items()})
+
     # ---- 客户端评测 ----
     client_rows = {}
     for cid in sorted(data):
@@ -310,11 +329,20 @@ def main():
         rows["head"] = {"all": macro_f1(y, head_pred_all, list(range(e["K"]))),
                         "seen": macro_f1(y, head_pred_all, seen),
                         "unseen": macro_f1(y, head_pred_all, unseen) if unseen else None}
-        variants = {"target": "gate_target", "direct": "gate_direct", "motif": "gate_motif"}
+        variants = {"target": "gate_target", "direct": "gate_direct",
+                    "motif": "gate_motif"}
         calib = {}
-        for variant in ("target", "direct", "motif"):
-            calib[variant] = calibrate_gate(cid, variant)
-        # 全局 fallback
+        for variant in variants:
+            base = all_calib[cid][variant]
+            prior = group_medians[variant].get(key_of[cid],
+                                               global_medians[variant])
+            if base is not None:
+                calib[variant] = {"m": 0.5 * base["m"] + 0.5 * prior,
+                                  "raw_m": base["m"], "folds": base["folds"],
+                                  "source": "fold+shrink"}
+            else:
+                calib[variant] = {"m": prior, "raw_m": None, "folds": 0,
+                                  "source": "group/global fallback"}
         for variant, name in variants.items():
             protos = build_unseen_protos(cid, variant)
             if not protos:
@@ -324,9 +352,7 @@ def main():
             un_cos, un_keys = unseen_scores(e["feat_te"], protos)
             seen_cos, seen_keys = seen_scores(e["feat_te"], cid)
             r = (un_cos.max(dim=1).values - seen_cos.max(dim=1).values).cpu().numpy()
-            m = calib[variant]["m"] if calib[variant] else None
-            if m is None:
-                m = 0.0
+            m = calib[variant]["m"]
             route = r > m
             pred = head_pred.copy()
             un_pred = np.array(un_keys)[un_cos.argmax(dim=1).cpu().numpy()]
@@ -350,8 +376,11 @@ def main():
                           "seen": round(macro_f1(y_e, pred_e, seen), 4),
                           "unseen": (round(macro_f1(y_e, pred_e, unseen), 4)
                                      if unseen else None),
-                          "m": None if calib[variant] is None else round(m, 3),
-                          "folds": None if calib[variant] is None else calib[variant]["folds"],
+                          "m": round(m, 3),
+                          "m_raw": (None if calib[variant]["raw_m"] is None
+                                    else round(calib[variant]["raw_m"], 3)),
+                          "m_source": calib[variant]["source"],
+                          "folds": calib[variant]["folds"],
                           "auroc": None if np.isnan(a) else round(a, 4),
                           "misroute_seen": round(mis_seen, 4),
                           "miss_unseen": round(miss_un, 4)}
@@ -372,7 +401,7 @@ def main():
                                if unseen else None)}
         # shuffled：多次置换
         vals = {"all": [], "seen": [], "unseen": []}
-        calib_s = calib.get("motif")
+        calib_s = calib["motif"]
         for seed in range(args.shuffles):
             protos = build_unseen_protos(cid, "shuffled", seed=seed)
             if not protos:
@@ -380,7 +409,7 @@ def main():
             un_cos, un_keys = unseen_scores(e["feat_te"], protos)
             seen_cos, _ = seen_scores(e["feat_te"], cid)
             r = (un_cos.max(dim=1).values - seen_cos.max(dim=1).values).cpu().numpy()
-            m = calib_s["m"] if calib_s else 0.0
+            m = calib_s["m"]
             route = r > m
             pred = head_pred.copy()
             un_pred = np.array(un_keys)[un_cos.argmax(dim=1).cpu().numpy()]
@@ -411,6 +440,32 @@ def main():
     print("== P1c summary (client mean) ==")
     for name, s in summary.items():
         print("%-14s all=%s seen=%s unseen=%s" % (name, s["all"], s["seen"], s["unseen"]))
+    # 逐组汇总
+    group_summary = {}
+    for key, cids in groups.items():
+        agg = {}
+        for name in names:
+            vals = {k: [] for k in ("all", "seen", "unseen")}
+            for cid in cids:
+                r = client_rows[cid]["rows"].get(name)
+                if not r or r.get("all") is None:
+                    continue
+                for k in vals:
+                    if r.get(k) is not None:
+                        vals[k].append(r[k])
+            if vals["all"]:
+                agg[name] = {k: round(float(np.mean(v)), 4)
+                             for k, v in vals.items() if v}
+        group_summary[str(key)] = agg
+    print("== per group ==")
+    for key, agg in group_summary.items():
+        print(key[0].split(",")[0] if key else "group")
+        for name in names:
+            if name in agg:
+                print("  %-18s all=%s seen=%s unseen=%s"
+                      % (name, agg[name].get("all"), agg[name].get("seen"),
+                         agg[name].get("unseen")))
+
     print("== per client ==")
     for cid in sorted(client_rows):
         line = "%-9s " % cid
@@ -427,8 +482,10 @@ def main():
 
     if args.out:
         os.makedirs(os.path.dirname(args.out), exist_ok=True)
-        payload = {"summary": summary, "per_client": client_rows,
-                   "note": "同空间余弦路由；target 仅诊断上界；shuffled=20 次置换均值"}
+        payload = {"summary": summary, "per_group": group_summary,
+                   "per_client": client_rows,
+                   "note": "同空间余弦路由；target 仅诊断上界；shuffled=20 次置换均值；"
+                           "m 向组级/全局先验收缩"}
         with open(args.out, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False, indent=2)
         print("saved", args.out)
