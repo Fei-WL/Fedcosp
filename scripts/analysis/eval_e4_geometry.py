@@ -67,6 +67,18 @@ def class_means(feat, labels, K):
     return torch.stack(means), ids, torch.tensor(counts, dtype=torch.float32)
 
 
+def group_label(key):
+    """把 class_names 元组映射成数据集短名（避免 CWRU/HUST/SDUST 的 'Normal' 撞名）。"""
+    names = "|".join(key)
+    if any("0.2" in n for n in key):
+        return "SDUST"
+    if any("Medium" in n for n in key):
+        return "HUST"
+    if any(n == "Health" for n in key):
+        return "SEU"
+    return "CWRU"
+
+
 def cos(a, b):
     return float(unit_rows(a.unsqueeze(0)) @ unit_rows(b.unsqueeze(0)).t())
 
@@ -219,10 +231,10 @@ def main():
         all_same, all_diff = [], []
         for key, vals in per_group.items():
             if not vals["same"]:
-                agg["groups"][key[0]] = {"n": 0}
+                agg["groups"][group_label(key)] = {"n": 0}
                 continue
             same, diff = float(np.mean(vals["same"])), float(np.mean(vals["diff"]))
-            agg["groups"][key[0]] = {
+            agg["groups"][group_label(key)] = {
                 "n": len(vals["same"]), "S_same": round(same, 4),
                 "S_diff": round(diff, 4), "delta_proto": round(same - diff, 4),
                 "same_std": round(float(np.std(vals["same"])), 4),
@@ -278,7 +290,7 @@ def main():
                     total += res["total"]
             rows[name] = {"acc": round(correct / total, 4) if total else None,
                           "n": total}
-        nn_summary[key[0]] = rows
+        nn_summary[group_label(key)] = rows
 
     # ---- 3) donor 数量统计 ----
     donor_counts = {}
@@ -288,7 +300,7 @@ def main():
             for c in [c for c in range(1, data[cid]["K"]) if c not in data[cid]["seen"]]:
                 n = sum(1 for p in peers_of(cid) if c in data[p].get("comp", {}))
                 counts[c].append(n)
-        donor_counts[key[0]] = {str(c): sorted(set(v)) for c, v in sorted(counts.items())}
+        donor_counts[group_label(key)] = {str(c): sorted(set(v)) for c, v in sorted(counts.items())}
 
     # ---- 4) Procrustes 对齐探针（仅共享 >=2 个故障类的对）----
     proc_rows = []
@@ -324,7 +336,7 @@ def main():
                     pred = (unit_rows(e["feat_te"][pos].to(device)) @ mat.t()).argmax(dim=1).cpu().numpy()
                     correct += sum(1 for idx in pred if labels[int(idx)] == c)
                     total += len(pred)
-                proc_rows.append({"group": key[0], "target": i, "donor": j,
+                proc_rows.append({"group": group_label(key), "target": i, "donor": j,
                                   "overlap": len(common),
                                   "acc_before": (round(res_raw["correct"] / res_raw["total"], 4)
                                                  if res_raw and res_raw["total"] else None),
