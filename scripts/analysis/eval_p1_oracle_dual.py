@@ -371,7 +371,7 @@ def main():
                 used = 0
                 for holdout in fold_classes:
                     pseudo = pseudo_unseen_proto(client_id, holdout, variant)
-                    if pseudo is None:
+                    if pseudo is None or pseudo[0] is None:
                         continue
                     proto, y_val = pseudo
                     scores = e["logit_val"].clone()
