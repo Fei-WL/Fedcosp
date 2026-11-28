@@ -221,7 +221,8 @@ def main():
         e = data[cid]
         K, seen = e["K"], e["seen"]
         unseen = [c for c in range(K) if c not in seen]
-        alpha = alpha_variants(cid)[alpha_name]
+        alphas = alpha_variants(cid)
+        alpha = alphas.get(alpha_name, alphas["median"])
         protos = {}
         # direct / donor
         q = torch.zeros(K, shared_dim)
@@ -264,9 +265,9 @@ def main():
         protos["shuffled"] = q.to(device)
         return protos
 
-    protos = {cid: {name: build_protos(cid, name)[name]
-                    for name in ("direct", "motif", "target", "shuffled")}
-              for cid in data}
+    protos = {}
+    for cid in data:
+        protos[cid] = build_protos(cid)
     # gamma 变体：median/trimmed 两版 motif 原型
     for name in ("median", "trimmed"):
         for cid in data:
