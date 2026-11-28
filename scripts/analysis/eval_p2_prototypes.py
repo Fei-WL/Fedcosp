@@ -207,11 +207,9 @@ def main():
     # ---------- 原型构建 ----------
     def unseen_proto(cid, cls, variant):
         """返回 (space, proto)；space ∈ {full,diff,None}。"""
-        if variant.startswith("diff_") or variant.startswith("hybrid"):
-            space = "diff"
-        else:
-            space = "full"
-        if variant in ("diff_target", "full_target"):
+        space = "diff" if (variant.startswith("diff_") or
+                           (variant.startswith("hybrid"))) else "full"
+        if variant.endswith("target"):
             pos = torch.where(data[cid]["yte"] == cls)[0]
             if len(pos) < 4:
                 return None, None
@@ -221,17 +219,17 @@ def main():
         mix = peer_mix(cid, cls)
         if mix is None:
             return None, None
-        motif = motif_diff(cid, cls)
-        donor = mix["diff"] if space == "diff" else mix["full"]
-        if variant in ("diff_direct", "full_direct"):
+        motif_d = motif_diff(cid, cls)                     # 差分合成（无 q_N）
+        motif_full = data[cid]["normal"].to(device) + motif_d
+        donor = mix["diff"].to(device) if space == "diff" else mix["full"].to(device)
+        if variant.endswith("direct"):
             proto = donor
-        else:
-            proto = motif
-        # hybrid λ：variant 形如 hybrid25 / hybrid50 / hybrid100
-        if variant.startswith("hybrid"):
+        elif variant.startswith("hybrid") or variant.startswith("fhybrid"):
             lam = float(variant.split("hybrid")[1]) / 100.0
-            proto = (donor.to(device)
-                     + lam * unit_rows(motif.unsqueeze(0)).squeeze(0))
+            base = motif_d if space == "diff" else motif_full
+            proto = donor + lam * unit_rows(base.unsqueeze(0)).squeeze(0)
+        else:
+            proto = motif_d if space == "diff" else motif_full
         return space, unit_rows(proto.unsqueeze(0)).squeeze(0).to(device)
 
     def local_seen_proto(cid):
@@ -271,8 +269,9 @@ def main():
         head_mask[:, seen] = 0.0
         head_pred = (e["lte"] + head_mask).argmax(dim=1).numpy()
         # 预计算各 variant 的 unseen 原型与余弦
-        variants = ["diff_motif", "diff_direct", "diff_target",
-                    "full_motif", "hybrid25", "hybrid50", "hybrid100"]
+        variants = ["diff_motif", "diff_direct", "diff_target", "full_motif",
+                    "full_direct", "full_target", "hybrid50", "fhybrid50",
+                    "fhybrid100"]
         pre = {}
         for v in variants:
             protos, spaces = {}, None
@@ -376,7 +375,8 @@ def main():
                      "n_seen": len(seen), "n_unseen": len(unseen)}
 
     names = ["diff_motif", "diff_direct", "diff_target", "full_motif",
-             "hybrid25", "hybrid50", "hybrid100", "fuse25", "fuse50", "fuse100"]
+             "full_direct", "full_target", "hybrid50", "fhybrid50",
+             "fhybrid100", "fuse25", "fuse50", "fuse100"]
     summary, group_summary = {}, {}
     for name in names:
         vals = {k: [] for k in ("all", "seen", "unseen", "auroc")}
