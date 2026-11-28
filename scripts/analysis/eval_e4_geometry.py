@@ -186,7 +186,7 @@ def main():
                 delta = q - e["normal"].to(device)
                 stage["raw"][c] = q
                 stage["center"][c] = delta
-                stage["residual"][c] = unit(delta - float(e["gamma"][c]) * e["d"].to(device))
+                stage["residual"][c] = unit_rows((delta - float(e["gamma"][c]) * e["d"].to(device)).unsqueeze(0)).squeeze(0)
                 stage["motif"][c] = own_synth(cid, c)
             elif c not in seen:
                 proto = peer_motif(cid, c)
