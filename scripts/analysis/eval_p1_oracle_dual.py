@@ -404,7 +404,8 @@ def main():
                 scores[:, c] = (cos[:, c] / tau + bias).cpu()
             pred = predict(scores)
             if variant == "target":
-                pred_eval, y_eval = pred[e["eval_mask"]], y[e["eval_mask"]]
+                mask = results[cid]["eval_mask"]
+                pred_eval, y_eval = pred[mask], y[mask]
             else:
                 pred_eval, y_eval = pred, y
             results[cid]["rows"]["dual_" + variant] = {
