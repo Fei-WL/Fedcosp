@@ -399,7 +399,7 @@ def main():
             scores = e["logit_test"].clone()
             if variant == "shuffled":
                 tau, bias, _, _ = calibrate_dual(cid, "motif") or (0.35, 0.0, 0.0, 0)
-            cos = unit_rows(e["feat_test"].to(device)) @ unit_rows(proto_set[variant].to(device))
+            cos = unit_rows(e["feat_test"].to(device)) @ unit_rows(proto_set[variant].to(device)).t()
             for c in unseen:
                 scores[:, c] = (cos[:, c] / tau + bias).cpu()
             pred = predict(scores)
