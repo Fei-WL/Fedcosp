@@ -231,6 +231,13 @@ def main():
                 + alpha_of(cid) * m["gamma"] * data[cid]["d"].to(device)
                 + m["a"] @ slots)
 
+    WEIGHT_SETS = {"w100": (1.0, 0.0), "w80": (0.8, 0.2), "w50": (0.5, 0.5),
+               "w20": (0.2, 0.8)}
+
+
+    WEIGHT_SETS = {"w100": (1.0, 0.0), "w80": (0.8, 0.2), "w50": (0.5, 0.5),
+                   "w20": (0.2, 0.8)}
+
     def metrics(y, pred, e):
         seen = sorted(e["seen"])
         unseen = [c for c in range(e["K"]) if c not in e["seen"]]
@@ -248,7 +255,8 @@ def main():
     rows["local_head"] = per
 
     # ---------- 2) support_only / 3) OURS ----------
-    per_sup, per_ours = {}, {}
+    per_sup = {}
+    per_fuse = {name: {} for name in WEIGHT_SETS}
     for cid in sorted(data):
         e = data[cid]
         seen = sorted(e["seen"])
@@ -256,7 +264,6 @@ def main():
         lp = unit_rows(torch.stack([e["means"][c].to(device) for c in seen]))
         seen_cos_va = (unit_rows(e["fva"].to(device)) @ lp.t()).max(dim=1).values
         seen_cos_te = (unit_rows(e["fte"].to(device)) @ lp.t()).max(dim=1).values
-        # support 单路
         q = torch.zeros(e["K"], shared_dim, device=device)
         for c in seen:
             q[c] = unit_rows(e["means"][c].to(device).unsqueeze(0)).squeeze(0)
@@ -265,36 +272,46 @@ def main():
                 q[c] = e["support"][c].to(device)
         pred = (unit_rows(e["fte"].to(device)) @ unit_rows(q).t()).argmax(dim=1).cpu().numpy()
         per_sup[cid] = metrics(e["yte"].numpy(), pred, e)
-        # OURS：support + donor 0.5/0.5 + fprq5
-        protos = {}
-        for c in unseen:
-            vals, ws = [], []
-            if c in e["support"]:
-                vals.append(e["support"][c].to(device)); ws.append(0.5)
-            mix = peer_mix(cid, c)
-            if mix is not None:
-                vals.append(unit_rows(mix["full"].unsqueeze(0)).squeeze(0)); ws.append(0.5)
-            if not vals:
+        head_mask = torch.full_like(e["lte"], -1e9)
+        head_mask[:, seen] = 0.0
+        head_pred = (e["lte"] + head_mask).argmax(dim=1).numpy()
+        for name, (w_sv, w_dn) in WEIGHT_SETS.items():
+            protos = {}
+            for c in unseen:
+                vals, ws = [], []
+                if w_sv > 0 and c in e["support"]:
+                    vals.append(e["support"][c].to(device)); ws.append(w_sv)
+                mix = peer_mix(cid, c)
+                if w_dn > 0 and mix is not None:
+                    vals.append(unit_rows(mix["full"].unsqueeze(0)).squeeze(0)); ws.append(w_dn)
+                if not vals:
+                    continue
+                fused = sum(w * v for w, v in zip(ws, vals)) / sum(ws)
+                protos[c] = unit_rows(fused.unsqueeze(0)).squeeze(0)
+            if not protos:
                 continue
-            fused = sum(w * v for w, v in zip(ws, vals)) / sum(ws)
-            protos[c] = unit_rows(fused.unsqueeze(0)).squeeze(0)
-        if protos:
             keys = sorted(protos)
             mat = torch.stack([protos[c] for c in keys])
             un_cos_te = unit_rows(e["fte"].to(device)) @ unit_rows(mat).t()
             un_cos_va = unit_rows(e["fva"].to(device)) @ unit_rows(mat).t()
+            q2 = q.clone()
+            for c in keys:
+                q2[c] = protos[c]
+            pred_single = (unit_rows(e["fte"].to(device)) @ unit_rows(q2).t()).argmax(dim=1).cpu().numpy()
             z_va = (un_cos_va.max(dim=1).values - seen_cos_va).cpu().numpy()
             z_te = (un_cos_te.max(dim=1).values - seen_cos_te).cpu().numpy()
             m_q = float(np.quantile(z_va, 0.95))
             route = z_te > m_q
-            head_mask = torch.full_like(e["lte"], -1e9)
-            head_mask[:, seen] = 0.0
-            pred = (e["lte"] + head_mask).argmax(dim=1).cpu().numpy()
+            pred = head_pred.copy()
             un_pred = np.array(keys)[un_cos_te.argmax(dim=1).cpu().numpy()]
             pred[route] = un_pred[route]
-            per_ours[cid] = metrics(e["yte"].numpy(), pred, e)
+            per_fuse[name][cid] = {"single": metrics(e["yte"].numpy(), pred_single, e),
+                                   "route": metrics(e["yte"].numpy(), pred, e)}
     rows["support_only"] = per_sup
-    rows["ours_support+donor_fprq5"] = per_ours
+    for name in WEIGHT_SETS:
+        rows["fuse_%s_single" % name] = {cid: v["single"] for cid, v in per_fuse[name].items()}
+        rows["fuse_%s_route" % name] = {cid: v["route"] for cid, v in per_fuse[name].items()}
+
 
     # ---------- 4) local + 1shot finetune ----------
     per_ft = {}
