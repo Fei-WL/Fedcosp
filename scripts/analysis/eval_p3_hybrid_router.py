@@ -256,6 +256,15 @@ def main():
             test_margin[view] = r
             test_protos[view] = (keys, torch.stack([protos[c] for c in keys]))
         test_margin["ood"] = ood_margin(e["lte"])
+        # VAL margins：用与 TEST 相同的 unseen 原型，衡量 seen 样本的误路由分布
+        val_margin = {}
+        for view in ("motif", "donor", "hybrid"):
+            if view not in test_protos:
+                continue
+            keys, mat = test_protos[view]
+            un_cos = unit_rows(e["fva"].to(device)) @ unit_rows(mat).t()
+            val_margin[view] = (un_cos.max(dim=1).values - seen_cos_va).cpu().numpy()
+        val_margin["ood"] = ood_margin(e["lva"])
         available = [v for v in VIEWS if v == "ood" or v in test_margin]
         # VAL fold
         fold_data = []
@@ -293,6 +302,19 @@ def main():
         head_pred = (e["lte"] + head_mask).argmax(dim=1).numpy()
         y = e["yte"].numpy()
         lab = np.isin(y, unseen)
+        # 按 fold AUROC 选择视角组合（AUROC 与阈值无关，适合后续分位数阈值）
+        best_auc, best_combo_auc, best_w_auc = -1.0, None, None
+        for combo, w in candidates:
+            aucs = []
+            for row, yv, holdout in fold_data:
+                z = sum(w[v] * (row[v] - stats[v][0]) / stats[v][1]
+                        for v in available if w[v] > 0)
+                lb = yv == holdout
+                a = auroc(z, lb)
+                if not np.isnan(a):
+                    aucs.append(a)
+            if aucs and float(np.mean(aucs)) > best_auc:
+                best_auc, best_combo_auc, best_w_auc = float(np.mean(aucs)), combo, w
         rows = {}
         for mode in THRESH_MODES:
             best_score, best_combo, best_w, best_ms = -1e9, None, None, []
@@ -354,6 +376,35 @@ def main():
                     "miss_unseen": round(float(((~route) & lab).sum())
                                          / max(1, int(lab.sum())), 4),
                     "combo": "+".join(best_combo), "m": round(m_star, 3)}
+        # fprq：权重按 fold AUROC，阈值按 VAL seen 分位数（控制 seen 误路由率）
+        if best_combo_auc is not None:
+            z_val = sum(best_w_auc[v] * (val_margin[v] - stats[v][0]) / stats[v][1]
+                        for v in available if best_w_auc[v] > 0)
+            z_te = sum(best_w_auc[v] * (test_margin[v] - stats[v][0]) / stats[v][1]
+                       for v in available if best_w_auc[v] > 0)
+            for alpha in (0.02, 0.05, 0.10):
+                m_q = float(np.quantile(z_val, 1.0 - alpha))
+                route = z_te > m_q
+                au = auroc(z_te, lab)
+                for cls_view in ("motif", "donor", "hybrid"):
+                    if cls_view not in test_protos:
+                        continue
+                    keys, mat = test_protos[cls_view]
+                    un_pred = np.array(keys)[(unit_rows(e["fte"].to(device))
+                                              @ unit_rows(mat).t()).argmax(dim=1).cpu().numpy()]
+                    pred = head_pred.copy()
+                    pred[route] = un_pred[route]
+                    rows["fprq%d+%s" % (int(alpha * 100), cls_view)] = {
+                        "all": round(macro_f1(y, pred, list(range(e["K"]))), 4),
+                        "seen": round(macro_f1(y, pred, seen), 4),
+                        "unseen": (round(macro_f1(y, pred, unseen), 4) if unseen else None),
+                        "auroc": None if np.isnan(au) else round(au, 4),
+                        "misroute_seen": round(float((route & ~lab).sum())
+                                               / max(1, int((~lab).sum())), 4),
+                        "miss_unseen": round(float(((~route) & lab).sum())
+                                             / max(1, int(lab.sum())), 4),
+                        "combo": "+".join(best_combo_auc), "m": round(m_q, 3),
+                        "fold_auroc": round(best_auc, 4)}
         results[cid] = {"rows": rows, "group": e["group"],
                         "n_seen": len(seen), "n_unseen": len(unseen)}
 
