@@ -109,6 +109,20 @@ def augment(x, views, rng):
     return np.concatenate(out, axis=0)
 
 
+def fixed_support_augment(sup_x, views, seed):
+    """固定增强协议（所有方法共用）：v=0 原始，v>0 循环移位±64 + N(0,0.01) 噪声。"""
+    rng = np.random.default_rng(seed)
+    outs = []
+    for v in range(views):
+        arr = np.array(sup_x, dtype=np.float32)
+        if v > 0:
+            shift = int(rng.integers(-64, 65))
+            arr = np.roll(arr, shift=shift, axis=1)
+            arr = arr + rng.normal(0.0, 0.01, size=arr.shape).astype(np.float32)
+        outs.append(arr)
+    return np.concatenate(outs, 0)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
@@ -178,7 +192,8 @@ def main():
         # 支持集原型
         sup_inputs = np.load(os.path.join(args.support_dir, cid, "SUPPORT_inputs.npy"))
         sup_labels = np.load(os.path.join(args.support_dir, cid, "SUPPORT_labels.npy"))
-        sup_aug = augment(np.asarray(sup_inputs, dtype=np.float32), args.views, rng)
+        # 固定增强协议（seed=0；所有方法共用同一支持原型）
+        sup_aug = fixed_support_augment(sup_inputs, args.views, seed=0)
         sup_lab_aug = np.tile(sup_labels, args.views)
         with torch.no_grad():
             x_t = torch.from_numpy(sup_aug)
@@ -343,7 +358,8 @@ def main():
         rep_y = tr_labels[rep_idx]
         model.train()
         for step in range(args.ft_steps):
-            ax = augment(np.asarray(sup_inputs, dtype=np.float32), 4, rng)
+            ax = fixed_support_augment(np.asarray(sup_inputs, dtype=np.float32), 4,
+                                       seed=1000 + step)
             ay = np.tile(sup_labels, 4)
             x = np.concatenate([ax.astype(np.float32), rep_x.astype(np.float32)], axis=0)
             y = np.concatenate([ay, rep_y], axis=0)
@@ -443,6 +459,35 @@ def main():
         protos = new
     rows["fedgp_consensus"] = eval_proto_classifier(protos)
 
+    # ---------- base 上限：target oracle 原型（诊断，禁止进主表） ----------
+    per_upper = {}
+    for cid in sorted(data):
+        e = data[cid]
+        seen = sorted(e["seen"])
+        unseen = [c for c in range(e["K"]) if c not in e["seen"]]
+        q = torch.zeros(e["K"], shared_dim)
+        for c in seen:
+            q[c] = torch.nn.functional.normalize(e["means"][c], dim=0)
+        keep = np.ones(len(e["yte"]), dtype=bool)
+        ok = True
+        for c in unseen:
+            pos = np.where(e["yte"].numpy() == c)[0]
+            if len(pos) < 4:
+                ok = False
+                break
+            half = len(pos) // 2
+            q[c] = torch.nn.functional.normalize(e["fte"][pos[:half]].mean(dim=0), dim=0)
+            keep[pos[:half]] = False
+        if not ok:
+            continue
+        pred = (torch.nn.functional.normalize(e["fte"], dim=1) @ q.t()).argmax(dim=1).numpy()
+        y = e["yte"].numpy()[keep]
+        pr = pred[keep]
+        per_upper[cid] = {"all": round(macro_f1(y, pr, list(range(e["K"]))), 4),
+                          "seen": round(macro_f1(y, pr, seen), 4),
+                          "unseen": (round(macro_f1(y, pr, unseen), 4) if unseen else None)}
+    rows["target_oracle_upper_diagnostic"] = per_upper
+
     # ---------- 汇总 ----------
     summary = {}
     for name, per in rows.items():
@@ -453,6 +498,27 @@ def main():
                     agg[k].append(v[k])
         if agg["all"]:
             summary[name] = {k: round(float(np.mean(v)), 4) for k, v in agg.items()}
+    # 四线汇总
+    baseline_names = [n for n in summary
+                      if n not in ("local_head", "target_oracle_upper_diagnostic")
+                      and not n.startswith("fuse_")]
+    ours_names = [n for n in summary if n.startswith("fuse_") and n.endswith("_route")]
+    best_base = max(((n, summary[n]) for n in baseline_names),
+                    key=lambda kv: kv[1]["all"]) if baseline_names else None
+    best_ours = max(((n, summary[n]) for n in ours_names),
+                    key=lambda kv: kv[1]["all"]) if ours_names else None
+    print("== 四线汇总 ==")
+    for label, item in (("base 下限 local_head", (("local_head"), summary.get("local_head"))),
+                        ("base 上限 target-oracle[诊断]", ("target_oracle_upper_diagnostic",
+                                                          summary.get("target_oracle_upper_diagnostic"))),
+                        ("同类最好 baseline", best_base),
+                        ("我们当前方法", best_ours)):
+        if item is None or item[1] is None:
+            print("%-30s n/a" % label)
+            continue
+        s = item[1]
+        print("%-30s %-28s all=%.4f seen=%.4f unseen=%s"
+              % (label, item[0], s["all"], s["seen"], s.get("unseen")))
     print("== one-shot 公平基线（client mean）==")
     for name, s in summary.items():
         print("%-30s all=%.4f seen=%.4f unseen=%s"
