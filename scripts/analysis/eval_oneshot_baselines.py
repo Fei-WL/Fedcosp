@@ -520,6 +520,13 @@ def main():
             pred = torch.cat(preds).numpy()
             per_up[cid] = metrics(e["yte"].numpy(), pred, e)
         rows["base_upper_full_label_local"] = per_up
+        agg = {k: [] for k in ("all", "seen", "unseen")}
+        for v in per_up.values():
+            for k in agg:
+                if v.get(k) is not None:
+                    agg[k].append(v[k])
+        summary["base_upper_full_label_local"] = {
+            k: round(float(np.mean(v)), 4) for k, v in agg.items() if v}
 
     # 四线汇总
     baseline_names = [n for n in summary
