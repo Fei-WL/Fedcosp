@@ -243,7 +243,7 @@ def main():
     per = {}
     for cid in sorted(data):
         e = data[cid]
-        pred = e["lte"].argmax(dim=1).numpy()
+        pred = e["lte"].argmax(dim=1).cpu().numpy()
         per[cid] = metrics(e["yte"].numpy(), pred, e)
     rows["local_head"] = per
 
@@ -263,7 +263,7 @@ def main():
         for c in unseen:
             if c in e["support"]:
                 q[c] = e["support"][c].to(device)
-        pred = (unit_rows(e["fte"].to(device)) @ unit_rows(q).t()).argmax(dim=1).numpy()
+        pred = (unit_rows(e["fte"].to(device)) @ unit_rows(q).t()).argmax(dim=1).cpu().numpy()
         per_sup[cid] = metrics(e["yte"].numpy(), pred, e)
         # OURS：support + donor 0.5/0.5 + fprq5
         protos = {}
@@ -289,7 +289,7 @@ def main():
             route = z_te > m_q
             head_mask = torch.full_like(e["lte"], -1e9)
             head_mask[:, seen] = 0.0
-            pred = (e["lte"] + head_mask).argmax(dim=1).numpy()
+            pred = (e["lte"] + head_mask).argmax(dim=1).cpu().numpy()
             un_pred = np.array(keys)[un_cos_te.argmax(dim=1).cpu().numpy()]
             pred[route] = un_pred[route]
             per_ours[cid] = metrics(e["yte"].numpy(), pred, e)
