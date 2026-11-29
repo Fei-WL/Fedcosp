@@ -179,7 +179,7 @@ def main():
         sup_inputs = np.load(os.path.join(args.support_dir, cid, "SUPPORT_inputs.npy"))
         sup_labels = np.load(os.path.join(args.support_dir, cid, "SUPPORT_labels.npy"))
         sup_aug = augment(np.asarray(sup_inputs, dtype=np.float32), args.views, rng)
-        sup_lab_aug = np.repeat(sup_labels, args.views)
+        sup_lab_aug = np.tile(sup_labels, args.views)
         with torch.no_grad():
             x_t = torch.from_numpy(sup_aug)
             mask_t = torch.from_numpy((sup_lab_aug != 0).astype(np.int64))
@@ -327,7 +327,7 @@ def main():
         model.train()
         for step in range(args.ft_steps):
             ax = augment(np.asarray(sup_inputs, dtype=np.float32), 4, rng)
-            ay = np.repeat(sup_labels, 4)
+            ay = np.tile(sup_labels, 4)
             x = np.concatenate([ax.astype(np.float32), rep_x.astype(np.float32)], axis=0)
             y = np.concatenate([ay, rep_y], axis=0)
             order = rng.permutation(len(y))
