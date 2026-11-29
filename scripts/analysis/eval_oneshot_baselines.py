@@ -135,6 +135,9 @@ def main():
     ap.add_argument("--ft-steps", type=int, default=150)
     ap.add_argument("--ft-lr", type=float, default=1e-3)
     ap.add_argument("--replay-per-class", type=int, default=8)
+    ap.add_argument("--seed", type=int, default=3407)
+    ap.add_argument("--upper-run-dir", default=None,
+                    help="全标签 local 上限 checkpoint 目录（可选）")
     ap.add_argument("--col-ratio", type=float, default=0.3)
     ap.add_argument("--eps", type=float, default=0.03)
     ap.add_argument("--top-k", type=int, default=2)
@@ -193,7 +196,7 @@ def main():
         sup_inputs = np.load(os.path.join(args.support_dir, cid, "SUPPORT_inputs.npy"))
         sup_labels = np.load(os.path.join(args.support_dir, cid, "SUPPORT_labels.npy"))
         # 固定增强协议（seed=0；所有方法共用同一支持原型）
-        sup_aug = fixed_support_augment(sup_inputs, args.views, seed=0)
+        sup_aug = fixed_support_augment(sup_inputs, args.views, seed=args.seed)
         sup_lab_aug = np.tile(sup_labels, args.views)
         with torch.no_grad():
             x_t = torch.from_numpy(sup_aug)
@@ -359,7 +362,7 @@ def main():
         model.train()
         for step in range(args.ft_steps):
             ax = fixed_support_augment(np.asarray(sup_inputs, dtype=np.float32), 4,
-                                       seed=1000 + step)
+                                       seed=args.seed * 10 + step)
             ay = np.tile(sup_labels, 4)
             x = np.concatenate([ax.astype(np.float32), rep_x.astype(np.float32)], axis=0)
             y = np.concatenate([ay, rep_y], axis=0)
@@ -498,20 +501,44 @@ def main():
                     agg[k].append(v[k])
         if agg["all"]:
             summary[name] = {k: round(float(np.mean(v)), 4) for k, v in agg.items()}
+    # base 上限：全标签 local checkpoint（信息上限）
+    if args.upper_run_dir:
+        up = torch.load(os.path.join(args.upper_run_dir, "best.pt"), map_location="cpu",
+                        weights_only=False)
+        per_up = {}
+        for cid in sorted(data):
+            e = data[cid]
+            model = client_models[cid].to(device)
+            load_state(model, up["clients"][cid]["shared"])
+            load_state(model, up["clients"][cid]["private"])
+            model.eval()
+            preds = []
+            with torch.no_grad():
+                for inputs, _ly, _sem, mask in loaders[cid]["test"]:
+                    out = model(inputs.to(device), mask.to(device))
+                    preds.append(out["fine_logits"].argmax(dim=1).cpu())
+            pred = torch.cat(preds).numpy()
+            per_up[cid] = metrics(e["yte"].numpy(), pred, e)
+        rows["base_upper_full_label_local"] = per_up
+
     # 四线汇总
     baseline_names = [n for n in summary
                       if n not in ("local_head", "target_oracle_upper_diagnostic")
                       and not n.startswith("fuse_")]
     ours_names = [n for n in summary if n.startswith("fuse_") and n.endswith("_route")]
-    best_base = max(((n, summary[n]) for n in baseline_names),
-                    key=lambda kv: kv[1]["all"]) if baseline_names else None
+    same_kind = [n for n in summary if n in ("support_only", "fedproto_counts",
+                                             "fedproto_uniform", "fedproto_support_heavy",
+                                             "fedgp_consensus")]
+    best_same = max(((n, summary[n]) for n in same_kind),
+                    key=lambda kv: kv[1]["all"]) if same_kind else None
     best_ours = max(((n, summary[n]) for n in ours_names),
                     key=lambda kv: kv[1]["all"]) if ours_names else None
-    print("== 四线汇总 ==")
-    for label, item in (("base 下限 local_head", (("local_head"), summary.get("local_head"))),
-                        ("base 上限 target-oracle[诊断]", ("target_oracle_upper_diagnostic",
-                                                          summary.get("target_oracle_upper_diagnostic"))),
-                        ("同类最好 baseline", best_base),
+    print("== 四线汇总（seed=%d）==" % args.seed)
+    for label, item in (("base 下限 local_head+1shot", ("local_1shot_finetune",
+                                                         summary.get("local_1shot_finetune"))),
+                        ("base 上限 全标签local", ("base_upper_full_label_local",
+                                                   summary.get("base_upper_full_label_local"))),
+                        ("同类最好 baseline", best_same),
                         ("我们当前方法", best_ours)):
         if item is None or item[1] is None:
             print("%-30s n/a" % label)
