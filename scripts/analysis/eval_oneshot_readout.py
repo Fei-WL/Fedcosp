@@ -297,7 +297,7 @@ def main():
                 q_all[c] = unit_rows(e["means"][c].to(device).unsqueeze(0)).squeeze(0)
             for c in keys:
                 q_all[c] = protos[c]
-            un_pred_all = (unit_rows(e["fte"].to(device)) @ unit_rows(q_all).t()).argmax(dim=1).numpy()
+            un_pred_all = (unit_rows(e["fte"].to(device)) @ unit_rows(q_all).t()).argmax(dim=1).cpu().numpy()
             rows["%s@single" % name] = {
                 "all": round(macro_f1(y, un_pred_all, list(range(e["K"]))), 4),
                 "seen": round(macro_f1(y, un_pred_all, seen), 4),
