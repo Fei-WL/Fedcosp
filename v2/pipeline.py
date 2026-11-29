@@ -38,6 +38,7 @@ if ROOT not in sys.path:
 
 from data_provider.federated_data import (build_client_loaders, load_config,  # noqa: E402
                                           resolve_setting_dir)
+from data_provider.federated_dataset import load_client_desc  # noqa: E402
 from federated.aggregation import fedavg  # noqa: E402
 from federated.metrics import (aggregate_client_metrics, binary_metrics,  # noqa: E402
                                multiclass_metrics, per_client_key)
@@ -145,6 +146,9 @@ class Client(object):
         self.learning_rate = float(federated.get("learning_rate", 0.001))
         self.weight_decay = float(federated.get("weight_decay", 0.0))
         self.num_examples = len(loaders["train"].dataset)
+        self.ce_mask = bool(cfg.get("fedcosp", {}).get("ce_mask", False))
+        desc = load_client_desc(os.path.dirname(loaders["train"].dataset.inputs_path))
+        self.seen_class_ids = desc.get("seen_class_ids") or list(range(self.num_classes))
         motif = cfg.get("fedcosp", {}).get("motif", {})
         self.motif_eps = float(motif.get("eps", 0.05))
         self.motif_ot_iters = int(motif.get("ot_iters", 20))
@@ -192,7 +196,12 @@ class Client(object):
 
                 optimizer.zero_grad()
                 outputs = self.model(x, mask)
-                loss = nn.functional.cross_entropy(outputs["fine_logits"], target)
+                fine_logits = outputs["fine_logits"]
+                if self.ce_mask:
+                    allowed = torch.full_like(fine_logits, -1e9)
+                    allowed[:, self.seen_class_ids] = 0.0
+                    fine_logits = fine_logits + allowed
+                loss = nn.functional.cross_entropy(fine_logits, target)
                 totals["fine"] += float(loss.detach().item()) * int(target.shape[0])
                 if use_coarse and weights["coarse"] > 0:
                     coarse_loss = nn.functional.cross_entropy(outputs["coarse_logits"],
@@ -729,6 +738,7 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
         "shared_dim": int(shared_dim), "bank_dim": int(bank_dim),
         "fault_slots": int(fedcosp.get("fault_slots", 4)),
         "motif": dict(motif_cfg) if motif_enabled else None,
+        "ce_mask": bool(fedcosp.get("ce_mask", False)),
         "group_prototypes": bool(group_mode),
         "num_label_groups": int(len(group_sizes)) if group_mode else 1,
         "group_client_counts": dict((gid, sum(1 for cid in group_of if group_of[cid] == gid))
@@ -799,6 +809,8 @@ def main(argv=None):
     parser.add_argument("--motif", action="store_true",
                         help="启用 M1 motif 组合原型模块（替换旧 PrototypeBank）")
     parser.add_argument("--motif-slots", type=int, default=None)
+    parser.add_argument("--ce-mask", action="store_true",
+                        help="训练时屏蔽本地缺失类的 fine logits（CE mask）")
     parser.add_argument("--motif-random", action="store_true",
                         help="motif 槽位冻结在冷启动初始化（对照：检验是否只是任意固定锚）")
     parser.add_argument("--fedprox-mu", type=float, default=None)
@@ -838,6 +850,8 @@ def main(argv=None):
         cfg.setdefault("fedcosp", {})["local_prototypes"] = True
     if args.group_prototypes:
         cfg.setdefault("fedcosp", {})["group_prototypes"] = True
+    if args.ce_mask:
+        cfg.setdefault("fedcosp", {})["ce_mask"] = True
     if args.motif or args.motif_slots is not None:
         motif_cfg = cfg.setdefault("fedcosp", {}).setdefault("motif", {})
         motif_cfg["enabled"] = True

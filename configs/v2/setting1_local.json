@@ -45,7 +45,8 @@
       "init_seed": 0,
       "random": false,
       "stats_every": 5
-    }
+    },
+    "ce_mask": false
   },
   "dataloader": {
     "batch_size": 64,
