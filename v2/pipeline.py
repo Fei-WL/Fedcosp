@@ -147,6 +147,7 @@ class Client(object):
         self.weight_decay = float(federated.get("weight_decay", 0.0))
         self.num_examples = len(loaders["train"].dataset)
         self.ce_mask = bool(cfg.get("fedcosp", {}).get("ce_mask", False))
+        self.align_weight = float(cfg.get("fedcosp", {}).get("align_loss", 0.0) or 0.0)
         desc = load_client_desc(os.path.dirname(loaders["train"].dataset.inputs_path))
         self.seen_class_ids = desc.get("seen_class_ids") or list(range(self.num_classes))
         motif = cfg.get("fedcosp", {}).get("motif", {})
@@ -173,7 +174,7 @@ class Client(object):
         raise ValueError("不支持的优化器 %r" % self.optimizer_name)
 
     def train_round(self, weights, use_coarse, bank, reference_shared=None,
-                    fedprox_mu=0.0, motif_bank=None):
+                    fedprox_mu=0.0, motif_bank=None, align_protos=None):
         self.model.train()
         optimizer = self._optimizer()
         reference = None
@@ -184,6 +185,14 @@ class Client(object):
         totals = {"loss": 0.0, "fine": 0.0, "coarse": 0.0, "pem": 0.0, "motif": 0.0}
         seen, pem_batches, pem_skipped = 0, 0, 0
         motif_batches = 0
+        align_mat = None
+        if align_protos and self.align_weight > 0:
+            proto_dim = int(getattr(self.model, "prototype_dim", self.model.shared_dim))
+            align_mat = torch.zeros(self.num_classes, proto_dim, device=self.device)
+            for cls, vec in align_protos.items():
+                if 0 <= int(cls) < self.num_classes:
+                    align_mat[int(cls)] = vec.to(self.device)
+            align_mat = nn.functional.normalize(align_mat, dim=1)
         for _epoch in range(self.local_epochs):
             for step, batch in enumerate(self.loaders["train"]):
                 if self.max_batches and step >= self.max_batches:
@@ -203,6 +212,14 @@ class Client(object):
                     fine_logits = fine_logits + allowed
                 loss = nn.functional.cross_entropy(fine_logits, target)
                 totals["fine"] += float(loss.detach().item()) * int(target.shape[0])
+                if align_mat is not None:
+                    emb = outputs.get("prototype_embedding", outputs["shared_embedding"])
+                    emb = nn.functional.normalize(emb, dim=1)
+                    cos = (emb * align_mat[target]).sum(dim=1)
+                    align_loss = 0.5 * self.align_weight * (1.0 - cos).mean()
+                    loss = loss + align_loss
+                    totals["align"] = totals.get("align", 0.0) + float(
+                        (1.0 - cos).mean().detach().item()) * int(target.shape[0])
                 if use_coarse and weights["coarse"] > 0:
                     coarse_loss = nn.functional.cross_entropy(outputs["coarse_logits"],
                                                               coarse_target)
@@ -351,6 +368,33 @@ class Client(object):
                 "gamma": decomp["gamma"].detach().cpu()}
 
     @torch.no_grad()
+    def collect_class_means(self):
+        """一次无梯度遍历 TRAIN，返回 (类均值 dict, 类计数 dict)，供服务器构造 peer 原型。"""
+        self.model.eval()
+        proto_dim = int(getattr(self.model, "prototype_dim", self.model.shared_dim))
+        sums = torch.zeros(self.num_classes, proto_dim, device=self.device)
+        counts = torch.zeros(self.num_classes, device=self.device)
+        for step, batch in enumerate(self.loaders["train"]):
+            if self.max_batches and step >= self.max_batches:
+                break
+            x, local_y, _semantic_y, mask = batch
+            x = x.to(self.device, non_blocking=True)
+            mask = mask.to(self.device, non_blocking=True)
+            if hasattr(self.model, "embed_prototype"):
+                shared = self.model.embed_prototype(x, mask)
+            else:
+                shared, _private = self.model.embed(x, mask)
+            labels = local_y.reshape(-1).long().to(self.device)
+            sums.index_add_(0, labels, shared.detach())
+            counts.index_add_(0, labels, torch.ones_like(labels, dtype=torch.float32))
+        present = [c for c in range(self.num_classes) if float(counts[c]) > 0]
+        if not present:
+            return None
+        means = {c: (sums[c] / counts[c]).cpu() for c in present}
+        cnts = {c: int(counts[c].item()) for c in present}
+        return means, cnts
+
+    @torch.no_grad()
     def evaluate(self, split):
         self.model.eval()
         fine_labels, fine_probabilities = [], []
@@ -389,6 +433,7 @@ class Server(object):
         self.banks = banks
         self.motif_bank = motif_bank
         self.motif_random = bool(cfg.get("fedcosp", {}).get("motif", {}).get("random", False))
+        self.peer_protos = {}
         self.group_of = group_of
         self.bank = banks.get(None) if banks else None
         self.log = log
@@ -455,7 +500,8 @@ class Server(object):
                 results.append(client.train_round(weights, use_coarse, client_bank,
                                                   reference_shared=self.global_shared,
                                                   fedprox_mu=self.fedprox_mu,
-                                                  motif_bank=motif_bank))
+                                                  motif_bank=motif_bank,
+                                                  align_protos=self.peer_protos.get(client_id)))
             if self.global_shared is not None:
                 weights_by_samples = [item["num_examples"] for item in results]
                 states = [split_state(self.clients[item["client_id"]].model)[0]
@@ -507,6 +553,36 @@ class Server(object):
                     diagnostics = motif_bank.diagnostics(mass=mass, kappa=kappa)
                     motif_report = {"update": update, "diagnostics": diagnostics,
                                     "composition_sim_group": sims}
+                    # 训练期原型对齐：本轮 class means 构造"排除自身"的 peer 原型
+                    means_by_client, counts_by_client = {}, {}
+                    for client_id in selected:
+                        stats_c = self.clients[client_id].collect_class_means()
+                        if stats_c is not None:
+                            means_by_client[client_id] = stats_c[0]
+                            counts_by_client[client_id] = stats_c[1]
+                    if means_by_client:
+                        by_names = {}
+                        for client_id in means_by_client:
+                            by_names.setdefault(
+                                tuple(self.clients[client_id].class_names), []).append(client_id)
+                        new_protos = {}
+                        for names, cids in by_names.items():
+                            for client_id in cids:
+                                protos_i = {}
+                                for cls, mean in means_by_client[client_id].items():
+                                    num = torch.zeros_like(mean)
+                                    den = 0.0
+                                    for other in cids:
+                                        if other == client_id or cls not in means_by_client[other]:
+                                            continue
+                                        w = float(counts_by_client[other].get(cls, 1))
+                                        num = num + w * means_by_client[other][cls]
+                                        den += w
+                                    if den > 0:
+                                        protos_i[cls] = num / den
+                                if protos_i:
+                                    new_protos[client_id] = protos_i
+                        self.peer_protos = new_protos
                     self.log("      [motif] slots=%d max_cos=%.3f eff_rank=%.2f "
                              "empty=%d share=%s composition_sim=%s"
                              % (diagnostics["num_slots"], diagnostics["max_cos"],
@@ -739,6 +815,7 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
         "fault_slots": int(fedcosp.get("fault_slots", 4)),
         "motif": dict(motif_cfg) if motif_enabled else None,
         "ce_mask": bool(fedcosp.get("ce_mask", False)),
+        "align_loss": float(fedcosp.get("align_loss", 0.0) or 0.0),
         "group_prototypes": bool(group_mode),
         "num_label_groups": int(len(group_sizes)) if group_mode else 1,
         "group_client_counts": dict((gid, sum(1 for cid in group_of if group_of[cid] == gid))
@@ -809,6 +886,8 @@ def main(argv=None):
     parser.add_argument("--motif", action="store_true",
                         help="启用 M1 motif 组合原型模块（替换旧 PrototypeBank）")
     parser.add_argument("--motif-slots", type=int, default=None)
+    parser.add_argument("--align-loss", type=float, default=None,
+                        help="训练期 peer 原型对齐损失权重")
     parser.add_argument("--ce-mask", action="store_true",
                         help="训练时屏蔽本地缺失类的 fine logits（CE mask）")
     parser.add_argument("--motif-random", action="store_true",
@@ -850,6 +929,8 @@ def main(argv=None):
         cfg.setdefault("fedcosp", {})["local_prototypes"] = True
     if args.group_prototypes:
         cfg.setdefault("fedcosp", {})["group_prototypes"] = True
+    if args.align_loss is not None:
+        cfg.setdefault("fedcosp", {})["align_loss"] = float(args.align_loss)
     if args.ce_mask:
         cfg.setdefault("fedcosp", {})["ce_mask"] = True
     if args.motif or args.motif_slots is not None:
