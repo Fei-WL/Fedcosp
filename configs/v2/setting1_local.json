@@ -46,7 +46,10 @@
       "random": false,
       "stats_every": 5
     },
-    "ce_mask": false
+    "ce_mask": false,
+    "cl_local_weight": 0.0,
+    "cl_peer_weight": 0.0,
+    "cl_tau": 0.1
   },
   "dataloader": {
     "batch_size": 64,

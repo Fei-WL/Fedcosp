@@ -157,6 +157,9 @@ class Client(object):
         self.motif_lam_rec = float(motif.get("lam_rec", 0.1))
         self.motif_lam_sparse = float(motif.get("lam_sparse", 0.01))
         self.motif_lam_cover = float(motif.get("lam_cover", 0.01))
+        self.cl_local_weight = float(cfg.get("fedcosp", {}).get("cl_local_weight", 0.0) or 0.0)
+        self.cl_peer_weight = float(cfg.get("fedcosp", {}).get("cl_peer_weight", 0.0) or 0.0)
+        self.cl_tau = float(cfg.get("fedcosp", {}).get("cl_tau", 0.1) or 0.1)
 
     def _optimizer(self):
         parameters = [p for p in self.model.parameters() if p.requires_grad]
@@ -174,7 +177,8 @@ class Client(object):
         raise ValueError("不支持的优化器 %r" % self.optimizer_name)
 
     def train_round(self, weights, use_coarse, bank, reference_shared=None,
-                    fedprox_mu=0.0, motif_bank=None, align_protos=None):
+                    fedprox_mu=0.0, motif_bank=None, align_protos=None,
+                    local_protos=None, peer_protos=None):
         self.model.train()
         optimizer = self._optimizer()
         reference = None
@@ -193,6 +197,19 @@ class Client(object):
                 if 0 <= int(cls) < self.num_classes:
                     align_mat[int(cls)] = vec.to(self.device)
             align_mat = nn.functional.normalize(align_mat, dim=1)
+        cl_mats = {}
+        for _name, _protos, _w in (("cl_local", local_protos, self.cl_local_weight),
+                                   ("cl_peer", peer_protos, self.cl_peer_weight)):
+            if not _protos or _w <= 0:
+                continue
+            proto_dim = int(getattr(self.model, "prototype_dim", self.model.shared_dim))
+            mat = torch.zeros(self.num_classes, proto_dim, device=self.device)
+            valid = torch.zeros(self.num_classes, dtype=torch.bool, device=self.device)
+            for cls, vec in _protos.items():
+                if 0 <= int(cls) < self.num_classes:
+                    mat[int(cls)] = vec.to(self.device)
+                    valid[int(cls)] = True
+            cl_mats[_name] = (nn.functional.normalize(mat, dim=1), valid, float(_w))
         for _epoch in range(self.local_epochs):
             for step, batch in enumerate(self.loaders["train"]):
                 if self.max_batches and step >= self.max_batches:
@@ -220,6 +237,19 @@ class Client(object):
                     loss = loss + align_loss
                     totals["align"] = totals.get("align", 0.0) + float(
                         (1.0 - cos).mean().detach().item()) * int(target.shape[0])
+                for cl_name, (cl_mat, cl_valid, cl_w) in cl_mats.items():
+                    emb_cl = outputs.get("prototype_embedding", outputs["shared_embedding"])
+                    emb_cl = nn.functional.normalize(emb_cl, dim=1)
+                    cl_logits = emb_cl @ cl_mat.t() / self.cl_tau
+                    cl_logits = cl_logits.masked_fill(~cl_valid.unsqueeze(0), -1e9)
+                    row_ok = cl_valid[target]
+                    if not bool(row_ok.any()):
+                        continue
+                    cl_loss = nn.functional.cross_entropy(cl_logits[row_ok], target[row_ok])
+                    loss = loss + cl_w * cl_loss
+                    totals[cl_name] = totals.get(cl_name, 0.0) + float(
+                        cl_loss.detach().item()) * int(row_ok.sum())
+
                 if use_coarse and weights["coarse"] > 0:
                     coarse_loss = nn.functional.cross_entropy(outputs["coarse_logits"],
                                                               coarse_target)
@@ -434,6 +464,7 @@ class Server(object):
         self.motif_bank = motif_bank
         self.motif_random = bool(cfg.get("fedcosp", {}).get("motif", {}).get("random", False))
         self.peer_protos = {}
+        self.local_protos = {}
         self.group_of = group_of
         self.bank = banks.get(None) if banks else None
         self.log = log
@@ -501,7 +532,9 @@ class Server(object):
                                                   reference_shared=self.global_shared,
                                                   fedprox_mu=self.fedprox_mu,
                                                   motif_bank=motif_bank,
-                                                  align_protos=self.peer_protos.get(client_id)))
+                                                  align_protos=self.peer_protos.get(client_id),
+                                                  local_protos=self.local_protos.get(client_id),
+                                                  peer_protos=self.peer_protos.get(client_id)))
             if self.global_shared is not None:
                 weights_by_samples = [item["num_examples"] for item in results]
                 states = [split_state(self.clients[item["client_id"]].model)[0]
@@ -583,6 +616,7 @@ class Server(object):
                                 if protos_i:
                                     new_protos[client_id] = protos_i
                         self.peer_protos = new_protos
+                    self.local_protos = means_by_client
                     self.log("      [motif] slots=%d max_cos=%.3f eff_rank=%.2f "
                              "empty=%d share=%s composition_sim=%s"
                              % (diagnostics["num_slots"], diagnostics["max_cos"],
@@ -816,6 +850,9 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
         "motif": dict(motif_cfg) if motif_enabled else None,
         "ce_mask": bool(fedcosp.get("ce_mask", False)),
         "align_loss": float(fedcosp.get("align_loss", 0.0) or 0.0),
+        "cl_local_weight": float(fedcosp.get("cl_local_weight", 0.0) or 0.0),
+        "cl_peer_weight": float(fedcosp.get("cl_peer_weight", 0.0) or 0.0),
+        "cl_tau": float(fedcosp.get("cl_tau", 0.1) or 0.1),
         "group_prototypes": bool(group_mode),
         "num_label_groups": int(len(group_sizes)) if group_mode else 1,
         "group_client_counts": dict((gid, sum(1 for cid in group_of if group_of[cid] == gid))
@@ -886,6 +923,12 @@ def main(argv=None):
     parser.add_argument("--motif", action="store_true",
                         help="启用 M1 motif 组合原型模块（替换旧 PrototypeBank）")
     parser.add_argument("--motif-slots", type=int, default=None)
+    parser.add_argument("--cl-local-weight", type=float, default=None,
+                        help="本地类原型对比（ProtoNCE）权重")
+    parser.add_argument("--cl-peer-weight", type=float, default=None,
+                        help="跨客户端 peer 原型对比（ProtoNCE）权重")
+    parser.add_argument("--cl-tau", type=float, default=None,
+                        help="CL 温度")
     parser.add_argument("--align-loss", type=float, default=None,
                         help="训练期 peer 原型对齐损失权重")
     parser.add_argument("--ce-mask", action="store_true",
@@ -931,6 +974,12 @@ def main(argv=None):
         cfg.setdefault("fedcosp", {})["group_prototypes"] = True
     if args.align_loss is not None:
         cfg.setdefault("fedcosp", {})["align_loss"] = float(args.align_loss)
+    if args.cl_local_weight is not None:
+        cfg.setdefault("fedcosp", {})["cl_local_weight"] = float(args.cl_local_weight)
+    if args.cl_peer_weight is not None:
+        cfg.setdefault("fedcosp", {})["cl_peer_weight"] = float(args.cl_peer_weight)
+    if args.cl_tau is not None:
+        cfg.setdefault("fedcosp", {})["cl_tau"] = float(args.cl_tau)
     if args.ce_mask:
         cfg.setdefault("fedcosp", {})["ce_mask"] = True
     if args.motif or args.motif_slots is not None:
