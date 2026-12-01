@@ -54,7 +54,12 @@
     "proto_weight": 0.1,
     "proto_tau": 0.1,
     "proto_margin": 0.0,
-    "proto_momentum": 0.5
+    "proto_momentum": 0.5,
+    "peer_weight_mode": "counts",
+    "peer_ema": 0.0,
+    "peer_domain_aware": false,
+    "fedfa": false,
+    "fedfa_alpha": 0.5
   },
   "dataloader": {
     "batch_size": 64,

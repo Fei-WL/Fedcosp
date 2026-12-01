@@ -166,6 +166,8 @@ class Client(object):
         self.proto_tau = float(cfg.get("fedcosp", {}).get("proto_tau", 0.1) or 0.1)
         self.proto_margin = float(cfg.get("fedcosp", {}).get("proto_margin", 0.0) or 0.0)
         self.proto_alpha = float(cfg.get("fedcosp", {}).get("proto_alpha", 0.25) or 0.25)
+        self.fedfa = bool(cfg.get("fedcosp", {}).get("fedfa", False))
+        self.fedfa_alpha = float(cfg.get("fedcosp", {}).get("fedfa_alpha", 0.5) or 0.5)
 
     def _optimizer(self):
         parameters = [p for p in self.model.parameters() if p.requires_grad]
@@ -184,7 +186,8 @@ class Client(object):
 
     def train_round(self, weights, use_coarse, bank, reference_shared=None,
                     fedprox_mu=0.0, motif_bank=None, align_protos=None,
-                    local_protos=None, peer_protos=None, global_protos=None):
+                    local_protos=None, peer_protos=None, global_protos=None,
+                    style_stats=None):
         self.model.train()
         optimizer = self._optimizer()
         reference = None
@@ -227,6 +230,7 @@ class Client(object):
                     proto_valid[int(cls)] = True
             proto_mat = nn.functional.normalize(proto_mat, dim=1)
             proto_w = float(self.proto_weight)
+        style_sum, style_sq, style_n = 0.0, 0.0, 0.0
         proto_sums = torch.zeros(self.num_classes,
                                  int(getattr(self.model, "prototype_dim", self.model.shared_dim)),
                                  device=self.device)
@@ -241,6 +245,27 @@ class Client(object):
                 target = local_y.reshape(-1).long().to(self.device)
                 coarse_target = semantic_y.reshape(-1).long().to(self.device)
 
+                # FedFA 风格的输入级 style 混合（近似：在信号空间混合均值/方差）
+                if self.fedfa and style_stats is not None:
+                    with torch.no_grad():
+                        mu_l = x.mean()
+                        var_l = x.var(unbiased=False)
+                        style_sum += float(mu_l) * x.shape[0]
+                        style_sq += float(var_l + mu_l * mu_l) * x.shape[0]
+                        style_n += x.shape[0]
+                        mu_g = float(style_stats.get("mean", float(mu_l)))
+                        var_g = float(style_stats.get("var", float(var_l)))
+                        lam = float(np.random.beta(self.fedfa_alpha, self.fedfa_alpha))
+                        mu_mix = lam * float(mu_l) + (1.0 - lam) * mu_g
+                        var_mix = lam * float(var_l) + (1.0 - lam) * var_g
+                        x = ((x - mu_l) / torch.sqrt(var_l + 1e-8)
+                             * torch.sqrt(torch.tensor(var_mix, device=x.device) + 1e-8)
+                             + mu_mix)
+                else:
+                    with torch.no_grad():
+                        style_sum += float(x.mean()) * x.shape[0]
+                        style_sq += float(x.var(unbiased=False) + x.mean() ** 2) * x.shape[0]
+                        style_n += x.shape[0]
                 optimizer.zero_grad()
                 outputs = self.model(x, mask)
                 fine_logits = outputs["fine_logits"]
@@ -386,7 +411,9 @@ class Client(object):
                 "motif": totals["motif"] / max(1, motif_batches),
                 "proto": totals.get("proto", 0.0) / max(1, seen),
                 "class_sums": proto_sums.detach().cpu(),
-                "class_counts": proto_counts.detach().cpu()}
+                "class_counts": proto_counts.detach().cpu(),
+                "style_mean": style_sum / max(1, style_n),
+                "style_var": max(0.0, style_sq / max(1, style_n) - (style_sum / max(1, style_n)) ** 2)}
 
     @torch.no_grad()
     def collect_stats(self, bank):
@@ -538,6 +565,11 @@ class Server(object):
         self.cl_peer_weight = float(cfg.get("fedcosp", {}).get("cl_peer_weight", 0.0) or 0.0)
         self.align_weight = float(cfg.get("fedcosp", {}).get("align_loss", 0.0) or 0.0)
         self.stats_every = int(cfg.get("fedcosp", {}).get("motif", {}).get("stats_every", 5))
+        self.peer_weight_mode = str(cfg.get("fedcosp", {}).get("peer_weight_mode", "counts")).lower()
+        self.peer_ema = float(cfg.get("fedcosp", {}).get("peer_ema", 0.0) or 0.0)
+        self.peer_domain_aware = bool(cfg.get("fedcosp", {}).get("peer_domain_aware", False))
+        self.fedfa = bool(cfg.get("fedcosp", {}).get("fedfa", False))
+        self.style_stats = None
         self.group_of = group_of
         self.bank = banks.get(None) if banks else None
         self.log = log
@@ -696,7 +728,8 @@ class Server(object):
                                                   align_protos=self.peer_protos.get(client_id),
                                                   local_protos=self.local_protos.get(client_id),
                                                   peer_protos=self.peer_protos.get(client_id),
-                                                  global_protos=self._protos_for(client_id)))
+                                                  global_protos=self._protos_for(client_id),
+                                                  style_stats=self.style_stats))
             if self.global_shared is not None:
                 weights_by_samples = [item["num_examples"] for item in results]
                 states = [split_state(self.clients[item["client_id"]].model)[0]
@@ -706,6 +739,21 @@ class Server(object):
                     load_state(self.clients[client_id].model, self.global_shared)
             if self.proto_baseline != "none":
                 self._update_prototypes(results)
+
+            if self.fedfa:
+                w_sum = sum(float(item.get("style_mean", 0.0)) * item["trained_samples"]
+                            for item in results)
+                sq_sum = sum(float(item.get("style_var", 0.0)) * item["trained_samples"]
+                             for item in results)
+                n_sum = max(1, sum(item["trained_samples"] for item in results))
+                new_mean = w_sum / n_sum
+                new_var = max(0.0, sq_sum / n_sum - new_mean * new_mean)
+                if self.style_stats is None:
+                    self.style_stats = {"mean": new_mean, "var": new_var}
+                else:
+                    self.style_stats = {
+                        "mean": 0.5 * self.style_stats["mean"] + 0.5 * new_mean,
+                        "var": 0.5 * self.style_stats["var"] + 0.5 * new_var}
 
             # 独立于 motif 的 peer 原型记忆（CL-peer / align-loss 用）
             do_cl_stats = ((self.cl_peer_weight > 0 or self.align_weight > 0)
@@ -723,21 +771,55 @@ class Server(object):
                     for client_id in means_by_client:
                         by_names.setdefault(
                             tuple(self.clients[client_id].class_names), []).append(client_id)
+                    def _unit(vec):
+                        return torch.nn.functional.normalize(vec.unsqueeze(0), dim=1).squeeze(0)
+
                     new_protos = {}
                     for names, cids in by_names.items():
                         for client_id in cids:
+                            own = means_by_client[client_id]
+                            dom_sim = {}
+                            if self.peer_domain_aware:
+                                for other in cids:
+                                    if other == client_id:
+                                        continue
+                                    sims = [float(_unit(own[c]).dot(_unit(means_by_client[other][c])))
+                                            for c in own if c in means_by_client[other]]
+                                    if sims:
+                                        dom_sim[other] = max(0.0, float(np.mean(sims)))
                             protos_i = {}
-                            for cls, mean in means_by_client[client_id].items():
-                                num = torch.zeros_like(mean)
-                                den = 0.0
+                            for cls, mean in own.items():
+                                entries = []
                                 for other in cids:
                                     if other == client_id or cls not in means_by_client[other]:
                                         continue
-                                    w = float(counts_by_client[other].get(cls, 1))
-                                    num = num + w * means_by_client[other][cls]
-                                    den += w
-                                if den > 0:
-                                    protos_i[cls] = num / den
+                                    entries.append((other, means_by_client[other][cls],
+                                                    float(counts_by_client[other].get(cls, 1))))
+                                if not entries:
+                                    continue
+                                if self.peer_weight_mode == "sqrtn":
+                                    ws = [np.sqrt(n) for _o, _p, n in entries]
+                                elif self.peer_weight_mode == "reliability":
+                                    tot = sum(n for _o, _p, n in entries)
+                                    cons = sum((n / max(tot, 1e-8)) * p for _o, p, n in entries)
+                                    cons = _unit(cons)
+                                    ws = [np.sqrt(n) * max(0.0, float(_unit(p).dot(cons)))
+                                          for _o, p, n in entries]
+                                    if max(ws) <= 0:
+                                        ws = [n for _o, _p, n in entries]
+                                else:
+                                    ws = [n for _o, _p, n in entries]
+                                if self.peer_domain_aware:
+                                    ws = [w * dom_sim.get(o, 1.0)
+                                          for (o, _p, _n), w in zip(entries, ws)]
+                                    if max(ws) <= 0:
+                                        ws = [n for _o, _p, n in entries]
+                                tot = sum(ws)
+                                agg = sum(w * p for (_o, p, _n), w in zip(entries, ws)) / max(tot, 1e-8)
+                                old = self.peer_protos.get(client_id, {}).get(cls)
+                                if old is not None and self.peer_ema > 0:
+                                    agg = self.peer_ema * old + (1.0 - self.peer_ema) * agg
+                                protos_i[cls] = agg
                             if protos_i:
                                 new_protos[client_id] = protos_i
                     self.peer_protos = new_protos
@@ -1029,6 +1111,11 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
         "proto_tau": float(fedcosp.get("proto_tau", 0.1) or 0.1),
         "proto_margin": float(fedcosp.get("proto_margin", 0.0) or 0.0),
         "proto_momentum": float(fedcosp.get("proto_momentum", 0.5) or 0.5),
+        "peer_weight_mode": str(fedcosp.get("peer_weight_mode", "counts")),
+        "peer_ema": float(fedcosp.get("peer_ema", 0.0) or 0.0),
+        "peer_domain_aware": bool(fedcosp.get("peer_domain_aware", False)),
+        "fedfa": bool(fedcosp.get("fedfa", False)),
+        "fedfa_alpha": float(fedcosp.get("fedfa_alpha", 0.5) or 0.5),
         "group_prototypes": bool(group_mode),
         "num_label_groups": int(len(group_sizes)) if group_mode else 1,
         "group_client_counts": dict((gid, sum(1 for cid in group_of if group_of[cid] == gid))
@@ -1100,6 +1187,12 @@ def main(argv=None):
     parser.add_argument("--motif", action="store_true",
                         help="启用 M1 motif 组合原型模块（替换旧 PrototypeBank）")
     parser.add_argument("--motif-slots", type=int, default=None)
+    parser.add_argument("--peer-weight-mode", default=None,
+                        choices=["counts", "sqrtn", "reliability"])
+    parser.add_argument("--peer-ema", type=float, default=None)
+    parser.add_argument("--peer-domain-aware", action="store_true")
+    parser.add_argument("--fedfa", action="store_true")
+    parser.add_argument("--fedfa-alpha", type=float, default=None)
     parser.add_argument("--motif-loss-scale", type=float, default=None,
                         help="motif 损失缩放（0=关闭 motif 损失，仅保留槽位统计）")
     parser.add_argument("--proto-baseline", default=None,
@@ -1159,6 +1252,16 @@ def main(argv=None):
         cfg.setdefault("fedcosp", {})["group_prototypes"] = True
     if args.align_loss is not None:
         cfg.setdefault("fedcosp", {})["align_loss"] = float(args.align_loss)
+    if args.peer_weight_mode is not None:
+        cfg.setdefault("fedcosp", {})["peer_weight_mode"] = args.peer_weight_mode
+    if args.peer_ema is not None:
+        cfg.setdefault("fedcosp", {})["peer_ema"] = float(args.peer_ema)
+    if args.peer_domain_aware:
+        cfg.setdefault("fedcosp", {})["peer_domain_aware"] = True
+    if args.fedfa:
+        cfg.setdefault("fedcosp", {})["fedfa"] = True
+    if args.fedfa_alpha is not None:
+        cfg.setdefault("fedcosp", {})["fedfa_alpha"] = float(args.fedfa_alpha)
     if args.motif_loss_scale is not None:
         cfg.setdefault("fedcosp", {}).setdefault("motif", {})["loss_scale"] = float(
             args.motif_loss_scale)
