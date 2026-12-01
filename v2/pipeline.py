@@ -157,6 +157,7 @@ class Client(object):
         self.motif_lam_rec = float(motif.get("lam_rec", 0.1))
         self.motif_lam_sparse = float(motif.get("lam_sparse", 0.01))
         self.motif_lam_cover = float(motif.get("lam_cover", 0.01))
+        self.motif_loss_scale = float(motif.get("loss_scale", 1.0) or 0.0)
         self.cl_local_weight = float(cfg.get("fedcosp", {}).get("cl_local_weight", 0.0) or 0.0)
         self.cl_peer_weight = float(cfg.get("fedcosp", {}).get("cl_peer_weight", 0.0) or 0.0)
         self.cl_tau = float(cfg.get("fedcosp", {}).get("cl_tau", 0.1) or 0.1)
@@ -319,8 +320,9 @@ class Client(object):
                             lam_rec=self.motif_lam_rec,
                             lam_sparse=self.motif_lam_sparse,
                             lam_cover=self.motif_lam_cover)
-                        loss = loss + motif_loss
-                        totals["motif"] += float(motif_loss.detach().item())
+                        if self.motif_loss_scale > 0:
+                            loss = loss + self.motif_loss_scale * motif_loss
+                            totals["motif"] += float(motif_loss.detach().item())
                         motif_batches += 1
 
                 emb_p = outputs.get("prototype_embedding", outputs["shared_embedding"])
@@ -533,6 +535,9 @@ class Server(object):
         self.proto_margin = float(cfg.get("fedcosp", {}).get("proto_margin", 0.0) or 0.0)
         self.global_protos = {}
         self.proto_params = {}
+        self.cl_peer_weight = float(cfg.get("fedcosp", {}).get("cl_peer_weight", 0.0) or 0.0)
+        self.align_weight = float(cfg.get("fedcosp", {}).get("align_loss", 0.0) or 0.0)
+        self.stats_every = int(cfg.get("fedcosp", {}).get("motif", {}).get("stats_every", 5))
         self.group_of = group_of
         self.bank = banks.get(None) if banks else None
         self.log = log
@@ -702,6 +707,42 @@ class Server(object):
             if self.proto_baseline != "none":
                 self._update_prototypes(results)
 
+            # 独立于 motif 的 peer 原型记忆（CL-peer / align-loss 用）
+            do_cl_stats = ((self.cl_peer_weight > 0 or self.align_weight > 0)
+                           and (round_idx % max(1, self.stats_every) == 0
+                                or round_idx == self.rounds - 1))
+            if do_cl_stats:
+                means_by_client, counts_by_client = {}, {}
+                for client_id in selected:
+                    stats_c = self.clients[client_id].collect_class_means()
+                    if stats_c is not None:
+                        means_by_client[client_id] = stats_c[0]
+                        counts_by_client[client_id] = stats_c[1]
+                if means_by_client:
+                    by_names = {}
+                    for client_id in means_by_client:
+                        by_names.setdefault(
+                            tuple(self.clients[client_id].class_names), []).append(client_id)
+                    new_protos = {}
+                    for names, cids in by_names.items():
+                        for client_id in cids:
+                            protos_i = {}
+                            for cls, mean in means_by_client[client_id].items():
+                                num = torch.zeros_like(mean)
+                                den = 0.0
+                                for other in cids:
+                                    if other == client_id or cls not in means_by_client[other]:
+                                        continue
+                                    w = float(counts_by_client[other].get(cls, 1))
+                                    num = num + w * means_by_client[other][cls]
+                                    den += w
+                                if den > 0:
+                                    protos_i[cls] = num / den
+                            if protos_i:
+                                new_protos[client_id] = protos_i
+                    self.peer_protos = new_protos
+                self.local_protos = means_by_client
+
             bank_report = None
             if use_pem and not self.random_prototypes:
                 bank_report = {}
@@ -746,37 +787,7 @@ class Server(object):
                     diagnostics = motif_bank.diagnostics(mass=mass, kappa=kappa)
                     motif_report = {"update": update, "diagnostics": diagnostics,
                                     "composition_sim_group": sims}
-                    # 训练期原型对齐：本轮 class means 构造"排除自身"的 peer 原型
-                    means_by_client, counts_by_client = {}, {}
-                    for client_id in selected:
-                        stats_c = self.clients[client_id].collect_class_means()
-                        if stats_c is not None:
-                            means_by_client[client_id] = stats_c[0]
-                            counts_by_client[client_id] = stats_c[1]
-                    if means_by_client:
-                        by_names = {}
-                        for client_id in means_by_client:
-                            by_names.setdefault(
-                                tuple(self.clients[client_id].class_names), []).append(client_id)
-                        new_protos = {}
-                        for names, cids in by_names.items():
-                            for client_id in cids:
-                                protos_i = {}
-                                for cls, mean in means_by_client[client_id].items():
-                                    num = torch.zeros_like(mean)
-                                    den = 0.0
-                                    for other in cids:
-                                        if other == client_id or cls not in means_by_client[other]:
-                                            continue
-                                        w = float(counts_by_client[other].get(cls, 1))
-                                        num = num + w * means_by_client[other][cls]
-                                        den += w
-                                    if den > 0:
-                                        protos_i[cls] = num / den
-                                if protos_i:
-                                    new_protos[client_id] = protos_i
-                        self.peer_protos = new_protos
-                    self.local_protos = means_by_client
+                    # peer 原型记忆已在上方独立统计块中更新，这里只做 motif 诊断
                     self.log("      [motif] slots=%d max_cos=%.3f eff_rank=%.2f "
                              "empty=%d share=%s composition_sim=%s"
                              % (diagnostics["num_slots"], diagnostics["max_cos"],
@@ -1089,6 +1100,8 @@ def main(argv=None):
     parser.add_argument("--motif", action="store_true",
                         help="启用 M1 motif 组合原型模块（替换旧 PrototypeBank）")
     parser.add_argument("--motif-slots", type=int, default=None)
+    parser.add_argument("--motif-loss-scale", type=float, default=None,
+                        help="motif 损失缩放（0=关闭 motif 损失，仅保留槽位统计）")
     parser.add_argument("--proto-baseline", default=None,
                         choices=[None, "fedproto", "fedtgp", "fedgp", "fedsc", "fedplvm", "fedmr"],
                         help="原型基线：fedproto/fedtgp/fedgp/fedsc/fedplvm/fedmr")
@@ -1146,6 +1159,9 @@ def main(argv=None):
         cfg.setdefault("fedcosp", {})["group_prototypes"] = True
     if args.align_loss is not None:
         cfg.setdefault("fedcosp", {})["align_loss"] = float(args.align_loss)
+    if args.motif_loss_scale is not None:
+        cfg.setdefault("fedcosp", {}).setdefault("motif", {})["loss_scale"] = float(
+            args.motif_loss_scale)
     if args.proto_baseline is not None:
         cfg.setdefault("fedcosp", {})["proto_baseline"] = args.proto_baseline
     if args.proto_weight is not None:
