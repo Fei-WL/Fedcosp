@@ -168,6 +168,8 @@ class Client(object):
         self.proto_alpha = float(cfg.get("fedcosp", {}).get("proto_alpha", 0.25) or 0.25)
         self.fedfa = bool(cfg.get("fedcosp", {}).get("fedfa", False))
         self.fedfa_alpha = float(cfg.get("fedcosp", {}).get("fedfa_alpha", 0.5) or 0.5)
+        self.mpc_weight = float(cfg.get("fedcosp", {}).get("mpc_weight", 0.0) or 0.0)
+        self.mpc_tau = float(cfg.get("fedcosp", {}).get("mpc_tau", 0.1) or 0.1)
 
     def _optimizer(self):
         parameters = [p for p in self.model.parameters() if p.requires_grad]
@@ -219,6 +221,17 @@ class Client(object):
                     mat[int(cls)] = vec.to(self.device)
                     valid[int(cls)] = True
             cl_mats[_name] = (nn.functional.normalize(mat, dim=1), valid, float(_w))
+        mpc_mat, mpc_rows = None, {}
+        if peer_protos and self.mpc_weight > 0:
+            proto_dim = int(getattr(self.model, "prototype_dim", self.model.shared_dim))
+            rows, vecs = [], []
+            for cls, vec in peer_protos.items():
+                if 0 <= int(cls) < self.num_classes:
+                    mpc_rows[int(cls)] = len(rows)
+                    rows.append(int(cls))
+                    vecs.append(vec.to(self.device))
+            if len(rows) >= 2:
+                mpc_mat = nn.functional.normalize(torch.stack(vecs, 0), dim=1)
         proto_mat, proto_valid, proto_w = None, None, 0.0
         if global_protos and self.proto_baseline != "none" and self.proto_weight > 0:
             proto_dim = int(getattr(self.model, "prototype_dim", self.model.shared_dim))
@@ -349,6 +362,26 @@ class Client(object):
                             loss = loss + self.motif_loss_scale * motif_loss
                             totals["motif"] += float(motif_loss.detach().item())
                         motif_batches += 1
+
+                if mpc_mat is not None:
+                    emb_m = nn.functional.normalize(
+                        outputs.get("prototype_embedding", outputs["shared_embedding"]), dim=1)
+                    mpc_losses = []
+                    for c in torch.unique(target).tolist():
+                        c = int(c)
+                        if c not in mpc_rows:
+                            continue
+                        pos_m = target == c
+                        if int(pos_m.sum()) < 2:
+                            continue
+                        logits_m = emb_m[pos_m] @ mpc_mat.t() / self.mpc_tau
+                        mpc_losses.append(nn.functional.cross_entropy(
+                            logits_m, torch.full((int(pos_m.sum()),), mpc_rows[c],
+                                                 dtype=torch.long, device=self.device)))
+                    if mpc_losses:
+                        mpc_loss = torch.stack(mpc_losses).mean()
+                        loss = loss + self.mpc_weight * mpc_loss
+                        totals["mpc"] = totals.get("mpc", 0.0) + float(mpc_loss.detach().item())
 
                 emb_p = outputs.get("prototype_embedding", outputs["shared_embedding"])
                 with torch.no_grad():
@@ -1116,6 +1149,8 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
         "peer_domain_aware": bool(fedcosp.get("peer_domain_aware", False)),
         "fedfa": bool(fedcosp.get("fedfa", False)),
         "fedfa_alpha": float(fedcosp.get("fedfa_alpha", 0.5) or 0.5),
+        "mpc_weight": float(fedcosp.get("mpc_weight", 0.0) or 0.0),
+        "mpc_tau": float(fedcosp.get("mpc_tau", 0.1) or 0.1),
         "group_prototypes": bool(group_mode),
         "num_label_groups": int(len(group_sizes)) if group_mode else 1,
         "group_client_counts": dict((gid, sum(1 for cid in group_of if group_of[cid] == gid))
@@ -1191,6 +1226,8 @@ def main(argv=None):
                         choices=["counts", "sqrtn", "reliability"])
     parser.add_argument("--peer-ema", type=float, default=None)
     parser.add_argument("--peer-domain-aware", action="store_true")
+    parser.add_argument("--mpc-weight", type=float, default=None)
+    parser.add_argument("--mpc-tau", type=float, default=None)
     parser.add_argument("--fedfa", action="store_true")
     parser.add_argument("--fedfa-alpha", type=float, default=None)
     parser.add_argument("--motif-loss-scale", type=float, default=None,
@@ -1258,6 +1295,10 @@ def main(argv=None):
         cfg.setdefault("fedcosp", {})["peer_ema"] = float(args.peer_ema)
     if args.peer_domain_aware:
         cfg.setdefault("fedcosp", {})["peer_domain_aware"] = True
+    if args.mpc_weight is not None:
+        cfg.setdefault("fedcosp", {})["mpc_weight"] = float(args.mpc_weight)
+    if args.mpc_tau is not None:
+        cfg.setdefault("fedcosp", {})["mpc_tau"] = float(args.mpc_tau)
     if args.fedfa:
         cfg.setdefault("fedcosp", {})["fedfa"] = True
     if args.fedfa_alpha is not None:

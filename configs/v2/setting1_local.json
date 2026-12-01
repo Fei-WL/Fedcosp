@@ -59,7 +59,9 @@
     "peer_ema": 0.0,
     "peer_domain_aware": false,
     "fedfa": false,
-    "fedfa_alpha": 0.5
+    "fedfa_alpha": 0.5,
+    "mpc_weight": 0.0,
+    "mpc_tau": 0.1
   },
   "dataloader": {
     "batch_size": 64,
