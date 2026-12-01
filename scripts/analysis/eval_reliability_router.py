@@ -185,8 +185,12 @@ def main():
 
         sc_va, dc_va, s_seen_va, s_un_va, top2_va = scores(e["fva"])
         sc_te, dc_te, s_seen_te, s_un_te, top2_te = scores(e["fte"])
-        head_va = e["lva"].argmax(dim=1).numpy()
-        head_te = e["lte"].argmax(dim=1).numpy()
+        def masked_head(logits):
+            mask = torch.full_like(logits, -1e9)
+            mask[:, seen] = 0.0
+            return (logits + mask).argmax(dim=1).numpy()
+        head_va = masked_head(e["lva"])
+        head_te = masked_head(e["lte"])
         y = e["yte"].numpy()
         un_mask = np.isin(y, unseen)
 
