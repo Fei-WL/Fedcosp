@@ -160,6 +160,11 @@ class Client(object):
         self.cl_local_weight = float(cfg.get("fedcosp", {}).get("cl_local_weight", 0.0) or 0.0)
         self.cl_peer_weight = float(cfg.get("fedcosp", {}).get("cl_peer_weight", 0.0) or 0.0)
         self.cl_tau = float(cfg.get("fedcosp", {}).get("cl_tau", 0.1) or 0.1)
+        self.proto_baseline = str(cfg.get("fedcosp", {}).get("proto_baseline", "none")).lower()
+        self.proto_weight = float(cfg.get("fedcosp", {}).get("proto_weight", 0.1) or 0.0)
+        self.proto_tau = float(cfg.get("fedcosp", {}).get("proto_tau", 0.1) or 0.1)
+        self.proto_margin = float(cfg.get("fedcosp", {}).get("proto_margin", 0.0) or 0.0)
+        self.proto_alpha = float(cfg.get("fedcosp", {}).get("proto_alpha", 0.25) or 0.25)
 
     def _optimizer(self):
         parameters = [p for p in self.model.parameters() if p.requires_grad]
@@ -178,7 +183,7 @@ class Client(object):
 
     def train_round(self, weights, use_coarse, bank, reference_shared=None,
                     fedprox_mu=0.0, motif_bank=None, align_protos=None,
-                    local_protos=None, peer_protos=None):
+                    local_protos=None, peer_protos=None, global_protos=None):
         self.model.train()
         optimizer = self._optimizer()
         reference = None
@@ -210,6 +215,21 @@ class Client(object):
                     mat[int(cls)] = vec.to(self.device)
                     valid[int(cls)] = True
             cl_mats[_name] = (nn.functional.normalize(mat, dim=1), valid, float(_w))
+        proto_mat, proto_valid, proto_w = None, None, 0.0
+        if global_protos and self.proto_baseline != "none" and self.proto_weight > 0:
+            proto_dim = int(getattr(self.model, "prototype_dim", self.model.shared_dim))
+            proto_mat = torch.zeros(self.num_classes, proto_dim, device=self.device)
+            proto_valid = torch.zeros(self.num_classes, dtype=torch.bool, device=self.device)
+            for cls, vec in global_protos.items():
+                if 0 <= int(cls) < self.num_classes:
+                    proto_mat[int(cls)] = vec.to(self.device)
+                    proto_valid[int(cls)] = True
+            proto_mat = nn.functional.normalize(proto_mat, dim=1)
+            proto_w = float(self.proto_weight)
+        proto_sums = torch.zeros(self.num_classes,
+                                 int(getattr(self.model, "prototype_dim", self.model.shared_dim)),
+                                 device=self.device)
+        proto_counts = torch.zeros(self.num_classes, device=self.device)
         for _epoch in range(self.local_epochs):
             for step, batch in enumerate(self.loaders["train"]):
                 if self.max_batches and step >= self.max_batches:
@@ -303,6 +323,45 @@ class Client(object):
                         totals["motif"] += float(motif_loss.detach().item())
                         motif_batches += 1
 
+                emb_p = outputs.get("prototype_embedding", outputs["shared_embedding"])
+                with torch.no_grad():
+                    proto_sums.index_add_(0, target, emb_p.detach())
+                    proto_counts.index_add_(0, target, torch.ones_like(target, dtype=torch.float32))
+                if proto_mat is not None:
+                    z = nn.functional.normalize(emb_p, dim=1)
+                    rows = proto_valid[target]
+                    if bool(rows.any()):
+                        mode_p = self.proto_baseline
+                        if mode_p in ("fedproto", "fedgp"):
+                            cos = (z * proto_mat[target]).sum(dim=1)
+                            proto_loss = (1.0 - cos[rows]).mean()
+                        elif mode_p == "fedtgp":
+                            logits_p = z @ proto_mat.t() / self.proto_tau
+                            pos = nn.functional.one_hot(target, self.num_classes).bool()
+                            pos = pos & proto_valid.unsqueeze(0)
+                            logits_p = logits_p - self.proto_margin * pos.float()
+                            logits_p = logits_p.masked_fill(~proto_valid.unsqueeze(0), -1e9)
+                            proto_loss = nn.functional.cross_entropy(logits_p[rows], target[rows])
+                        elif mode_p == "fedsc":
+                            logits_p = z @ proto_mat.t() / self.proto_tau
+                            logits_p = logits_p.masked_fill(~proto_valid.unsqueeze(0), -1e9)
+                            proto_loss = nn.functional.cross_entropy(logits_p[rows], target[rows])
+                        elif mode_p == "fedplvm":
+                            cos = (z @ proto_mat.t()).clamp(min=0.0, max=1.0)
+                            s_alpha = cos.pow(self.proto_alpha)
+                            s_alpha = s_alpha.masked_fill(~proto_valid.unsqueeze(0), -1e9)
+                            exp_s = torch.exp(s_alpha / self.proto_tau)
+                            pos = nn.functional.one_hot(target, self.num_classes).bool()
+                            pos = pos & proto_valid.unsqueeze(0)
+                            num = (exp_s * pos.float()).sum(dim=1).clamp_min(1e-8)
+                            den = (exp_s * proto_valid.unsqueeze(0).float()).sum(dim=1).clamp_min(1e-8)
+                            proto_loss = (-torch.log(num[rows] / den[rows])).mean()
+                        else:
+                            proto_loss = loss.new_zeros(())
+                        loss = loss + proto_w * proto_loss
+                        totals["proto"] = totals.get("proto", 0.0) + float(
+                            proto_loss.detach().item()) * int(rows.sum())
+
                 if reference is not None:
                     distance = loss.new_zeros(())
                     for name, parameter in self.model.named_parameters():
@@ -322,7 +381,10 @@ class Client(object):
                 "loss": totals["loss"] / seen, "fine": totals["fine"] / seen,
                 "coarse": totals["coarse"] / seen,
                 "pem": totals["pem"] / max(1, pem_batches),
-                "motif": totals["motif"] / max(1, motif_batches)}
+                "motif": totals["motif"] / max(1, motif_batches),
+                "proto": totals.get("proto", 0.0) / max(1, seen),
+                "class_sums": proto_sums.detach().cpu(),
+                "class_counts": proto_counts.detach().cpu()}
 
     @torch.no_grad()
     def collect_stats(self, bank):
@@ -465,6 +527,12 @@ class Server(object):
         self.motif_random = bool(cfg.get("fedcosp", {}).get("motif", {}).get("random", False))
         self.peer_protos = {}
         self.local_protos = {}
+        self.proto_baseline = str(cfg.get("fedcosp", {}).get("proto_baseline", "none")).lower()
+        self.proto_momentum = float(cfg.get("fedcosp", {}).get("proto_momentum", 0.5) or 0.5)
+        self.proto_tau = float(cfg.get("fedcosp", {}).get("proto_tau", 0.1) or 0.1)
+        self.proto_margin = float(cfg.get("fedcosp", {}).get("proto_margin", 0.0) or 0.0)
+        self.global_protos = {}
+        self.proto_params = {}
         self.group_of = group_of
         self.bank = banks.get(None) if banks else None
         self.log = log
@@ -504,7 +572,10 @@ class Server(object):
                 "banks": dict((gid, copy.deepcopy(bank.state_dict()))
                               for gid, bank in self.banks.items()) if self.banks else None,
                 "motif": (copy.deepcopy(self.motif_bank.state_dict())
-                          if self.motif_bank is not None else None)}
+                          if self.motif_bank is not None else None),
+                "protos": ({names: {c: v.clone() for c, v in d.items()}
+                            for names, d in self.global_protos.items()},
+                           {names: p.clone() for names, p in self.proto_params.items()})}
 
     def restore(self, snapshot):
         # local_only 下共享侧也是各客户端自己训的，所以两侧都必须逐客户端恢复
@@ -515,6 +586,91 @@ class Server(object):
             self.banks[gid].load_state_dict(state)
         if self.motif_bank is not None and snapshot.get("motif") is not None:
             self.motif_bank.load_state_dict(snapshot["motif"])
+        protos = snapshot.get("protos")
+        if protos is not None:
+            self.global_protos = protos[0]
+            self.proto_params = protos[1]
+
+    def _protos_for(self, client_id):
+        if self.proto_baseline == "none":
+            return None
+        names = tuple(self.clients[client_id].class_names)
+        return self.global_protos.get(names)
+
+    def _update_prototypes(self, results):
+        """用本轮客户端上行类均值更新组内全局原型（FedProto/FedTGP/FedGP/FedSC/FedPLVM）。"""
+        if self.proto_baseline == "none":
+            return
+        groups = {}
+        for item in results:
+            cid = item["client_id"]
+            client = self.clients[cid]
+            sums = item.get("class_sums")
+            counts = item.get("class_counts")
+            if sums is None or counts is None:
+                continue
+            K = int(counts.numel())
+            protos = {}
+            for c in range(K):
+                if float(counts[c]) > 0:
+                    protos[c] = (sums[c] / counts[c]).float()
+            if protos:
+                groups.setdefault(tuple(client.class_names), []).append((cid, protos, counts))
+        for names, entries in groups.items():
+            K = len(entries[0][2])
+            dim = int(entries[0][1][next(iter(entries[0][1]))].numel())
+            old = self.global_protos.get(names, {})
+            new = {}
+            for c in range(K):
+                pairs = [(protos[c], float(counts[c]))
+                         for _cid, protos, counts in entries if c in protos]
+                if not pairs:
+                    continue
+                if self.proto_baseline in ("fedproto", "fedmr", "fedplvm"):
+                    vec = sum(w * p for p, w in pairs) / sum(w for _p, w in pairs)
+                elif self.proto_baseline == "fedgp":
+                    mat = torch.stack([p for p, _w in pairs], 0)
+                    mat_n = torch.nn.functional.normalize(mat, dim=1)
+                    c0 = torch.nn.functional.normalize(mat_n.mean(dim=0, keepdim=True), dim=1).squeeze(0)
+                    kappa = (mat_n @ c0).clamp_min(0.0)
+                    ws = torch.tensor([w for _p, w in pairs], dtype=torch.float32) * kappa
+                    vec = (mat * ws.unsqueeze(1)).sum(0) / ws.sum().clamp_min(1e-8)
+                elif self.proto_baseline == "fedsc":
+                    mat = torch.stack([p for p, _w in pairs], 0)
+                    mat_n = torch.nn.functional.normalize(mat, dim=1)
+                    rel = mat_n @ mat_n.t()
+                    ws = torch.tensor([w for _p, w in pairs], dtype=torch.float32) * rel.sum(
+                        dim=1).clamp_min(1e-8)
+                    vec = (mat * ws.unsqueeze(1)).sum(0) / ws.sum().clamp_min(1e-8)
+                else:  # fedtgp
+                    vec = sum(w * p for p, w in pairs) / sum(w for _p, w in pairs)
+                if c in old:
+                    vec = self.proto_momentum * old[c] + (1.0 - self.proto_momentum) * vec
+                new[c] = torch.nn.functional.normalize(vec.unsqueeze(0), dim=1).squeeze(0)
+            if self.proto_baseline == "fedtgp" and new:
+                P = self.proto_params.get(names)
+                if P is None:
+                    P = torch.zeros(K, dim)
+                    for c, v in new.items():
+                        P[c] = v
+                P = P.detach().clone().requires_grad_(True)
+                opt = torch.optim.SGD([P], lr=0.1)
+                pts = torch.stack([new[c] for c in sorted(new)], 0)
+                labs = torch.tensor(sorted(new))
+                for _ in range(2):
+                    opt.zero_grad()
+                    Pn = torch.nn.functional.normalize(P, dim=1)
+                    logits = pts @ Pn.t() / max(1e-3, self.proto_tau)
+                    onehot = torch.nn.functional.one_hot(labs, K).bool()
+                    logits = logits - self.proto_margin * onehot.float()
+                    loss_p = torch.nn.functional.cross_entropy(logits, labs)
+                    loss_p.backward()
+                    opt.step()
+                self.proto_params[names] = P.detach()
+                Pd = P.detach()
+                new = {c: torch.nn.functional.normalize(Pd[c].unsqueeze(0), dim=1).squeeze(0)
+                       for c in new}
+            self.global_protos[names] = new
 
     def fit(self, mode, weights, use_coarse, use_pem, aggregate=True, motif_bank=None):
         selected = sorted(self.clients)
@@ -534,7 +690,8 @@ class Server(object):
                                                   motif_bank=motif_bank,
                                                   align_protos=self.peer_protos.get(client_id),
                                                   local_protos=self.local_protos.get(client_id),
-                                                  peer_protos=self.peer_protos.get(client_id)))
+                                                  peer_protos=self.peer_protos.get(client_id),
+                                                  global_protos=self._protos_for(client_id)))
             if self.global_shared is not None:
                 weights_by_samples = [item["num_examples"] for item in results]
                 states = [split_state(self.clients[item["client_id"]].model)[0]
@@ -542,6 +699,9 @@ class Server(object):
                 self.global_shared = fedavg(states, weights_by_samples)
                 for client_id in selected:
                     load_state(self.clients[client_id].model, self.global_shared)
+            if self.proto_baseline != "none":
+                self._update_prototypes(results)
+
             bank_report = None
             if use_pem and not self.random_prototypes:
                 bank_report = {}
@@ -853,6 +1013,11 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
         "cl_local_weight": float(fedcosp.get("cl_local_weight", 0.0) or 0.0),
         "cl_peer_weight": float(fedcosp.get("cl_peer_weight", 0.0) or 0.0),
         "cl_tau": float(fedcosp.get("cl_tau", 0.1) or 0.1),
+        "proto_baseline": str(fedcosp.get("proto_baseline", "none")),
+        "proto_weight": float(fedcosp.get("proto_weight", 0.1) or 0.1),
+        "proto_tau": float(fedcosp.get("proto_tau", 0.1) or 0.1),
+        "proto_margin": float(fedcosp.get("proto_margin", 0.0) or 0.0),
+        "proto_momentum": float(fedcosp.get("proto_momentum", 0.5) or 0.5),
         "group_prototypes": bool(group_mode),
         "num_label_groups": int(len(group_sizes)) if group_mode else 1,
         "group_client_counts": dict((gid, sum(1 for cid in group_of if group_of[cid] == gid))
@@ -890,6 +1055,7 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
                         "clients": best_state["clients"],
                         "bank": best_state.get("bank"),
                         "motif": best_state.get("motif"),
+                        "protos": best_state.get("protos"),
                         "config_effective": effective},
                        os.path.join(out, "best.pt"))
     return summary
@@ -923,6 +1089,12 @@ def main(argv=None):
     parser.add_argument("--motif", action="store_true",
                         help="启用 M1 motif 组合原型模块（替换旧 PrototypeBank）")
     parser.add_argument("--motif-slots", type=int, default=None)
+    parser.add_argument("--proto-baseline", default=None,
+                        choices=[None, "fedproto", "fedtgp", "fedgp", "fedsc", "fedplvm", "fedmr"],
+                        help="原型基线：fedproto/fedtgp/fedgp/fedsc/fedplvm/fedmr")
+    parser.add_argument("--proto-weight", type=float, default=None)
+    parser.add_argument("--proto-tau", type=float, default=None)
+    parser.add_argument("--proto-margin", type=float, default=None)
     parser.add_argument("--cl-local-weight", type=float, default=None,
                         help="本地类原型对比（ProtoNCE）权重")
     parser.add_argument("--cl-peer-weight", type=float, default=None,
@@ -974,6 +1146,14 @@ def main(argv=None):
         cfg.setdefault("fedcosp", {})["group_prototypes"] = True
     if args.align_loss is not None:
         cfg.setdefault("fedcosp", {})["align_loss"] = float(args.align_loss)
+    if args.proto_baseline is not None:
+        cfg.setdefault("fedcosp", {})["proto_baseline"] = args.proto_baseline
+    if args.proto_weight is not None:
+        cfg.setdefault("fedcosp", {})["proto_weight"] = float(args.proto_weight)
+    if args.proto_tau is not None:
+        cfg.setdefault("fedcosp", {})["proto_tau"] = float(args.proto_tau)
+    if args.proto_margin is not None:
+        cfg.setdefault("fedcosp", {})["proto_margin"] = float(args.proto_margin)
     if args.cl_local_weight is not None:
         cfg.setdefault("fedcosp", {})["cl_local_weight"] = float(args.cl_local_weight)
     if args.cl_peer_weight is not None:

@@ -105,6 +105,10 @@ def main():
     ap.add_argument("--col-ratio", type=float, default=0.3)
     ap.add_argument("--eps", type=float, default=0.03)
     ap.add_argument("--top-k", type=int, default=2)
+    ap.add_argument("--skip-motif", action="store_true",
+                    help="无 motif 的基线 checkpoint：跳过 motif 合成，hybrid=donor")
+    ap.add_argument("--use-saved-protos", action="store_true",
+                    help="优先使用 best.pt 中保存的服务器全局原型（原型基线）")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
@@ -118,6 +122,10 @@ def main():
     bank = PersistentMotifBank(shared_dim, int(mcfg.get("num_slots", 16)), seed=0)
     if ckpt.get("motif") is not None:
         bank.load_state_dict(ckpt["motif"])
+    saved_protos = None
+    if args.use_saved_protos and ckpt.get("protos") is not None:
+        saved_protos = ckpt["protos"][0]
+        print("[use-saved-protos] groups=%d" % len(saved_protos))
     slots = unit_rows(bank.slots.to(device))
 
     def comp_of(residual):
@@ -165,6 +173,10 @@ def main():
                 "unseen": (round(macro_f1(y, pred, unseen), 4) if unseen else None)}
 
     def peer_mean(cid, cls):
+        if saved_protos is not None:
+            saved = saved_protos.get(data[cid]["names"], {})
+            if cls in saved:
+                return saved[cls].to(device)
         num = torch.zeros(shared_dim, device=device)
         den = 0.0
         for p in groups[data[cid]["names"]]:
@@ -268,9 +280,10 @@ def main():
         protos_hybrid = {}
         for c in unseen:
             pm = peer_mean(cid, c)
-            mo = motif_of(cid, c)
+            mo = None if args.skip_motif else motif_of(cid, c)
             if pm is not None:
                 q_donor[c] = unit_rows(pm.unsqueeze(0)).squeeze(0)
+                q_motif[c] = q_donor[c]
             if mo is not None:
                 q_motif[c] = unit_rows(mo.unsqueeze(0)).squeeze(0)
             vals = []
@@ -283,8 +296,11 @@ def main():
                 protos_hybrid[c] = unit_rows(hy.unsqueeze(0)).squeeze(0).to(device)
         pred = (unit_rows(e["fte"]) @ unit_rows(q_donor).t()).argmax(dim=1).numpy()
         rows["donor_transfer"][cid] = metrics(y, pred, e)
-        pred = (unit_rows(e["fte"]) @ unit_rows(q_motif).t()).argmax(dim=1).numpy()
-        rows["motif_synth"][cid] = metrics(y, pred, e)
+        if args.skip_motif:
+            rows["motif_synth"][cid] = rows["donor_transfer"][cid]
+        else:
+            pred = (unit_rows(e["fte"]) @ unit_rows(q_motif).t()).argmax(dim=1).numpy()
+            rows["motif_synth"][cid] = metrics(y, pred, e)
         # ours：hybrid + fprq5 路由
         if protos_hybrid:
             lp = unit_rows(torch.stack([e["means"][c].to(device) for c in seen]))

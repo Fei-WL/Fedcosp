@@ -49,7 +49,12 @@
     "ce_mask": false,
     "cl_local_weight": 0.0,
     "cl_peer_weight": 0.0,
-    "cl_tau": 0.1
+    "cl_tau": 0.1,
+    "proto_baseline": "none",
+    "proto_weight": 0.1,
+    "proto_tau": 0.1,
+    "proto_margin": 0.0,
+    "proto_momentum": 0.5
   },
   "dataloader": {
     "batch_size": 64,
