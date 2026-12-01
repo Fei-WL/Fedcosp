@@ -251,8 +251,8 @@ def main():
             pred[route] = un_pred[route]
             rows[vname][cid] = {
                 "all": macro(y, pred, list(range(K))),
-                "seen": macro(y[~un_mask], pred[~un_mask], seen),
-                "unseen": macro(y[un_mask], pred[un_mask], unseen) if unseen else None,
+                "seen": macro(y, pred, seen),
+                "unseen": macro(y, pred, unseen) if unseen else None,
                 "route_unseen": float(route[un_mask].mean()) if un_mask.any() else None,
                 "misroute_seen": float(route[~un_mask].mean()) if (~un_mask).any() else None,
                 "acc_routed_unseen": (float((pred[un_mask & route] == y[un_mask & route]).mean())
