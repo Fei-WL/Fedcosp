@@ -60,7 +60,7 @@ def embed(model, loader):
     return torch.cat(feats), torch.cat(labels), torch.cat(logits)
 
 
-def adpr_predict(data, cid):
+def adpr_predict(data, cid, saved_protos=None):
     e = data[cid]
     K = len(e["names"])
     means = {}
@@ -72,7 +72,11 @@ def adpr_predict(data, cid):
     unseen = [c for c in range(K) if c not in means]
     peers = [p for p in data if p != cid and tuple(data[p]["names"]) == tuple(e["names"])]
     donor = {}
+    saved = (saved_protos or {}).get(tuple(e["names"]), {})
     for c in unseen:
+        if c in saved:
+            donor[c] = saved[c].float()
+            continue
         vals, ws = [], []
         for p in peers:
             pos = data[p]["ytr"] == c
@@ -122,6 +126,8 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--wd", type=float, default=0.0)
     ap.add_argument("--label-smoothing", type=float, default=0.0)
+    ap.add_argument("--use-saved-protos", action="store_true",
+                    help="原型基线：使用 best.pt 中保存的服务器原型作为 donor（与主表口径一致）")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
@@ -133,6 +139,9 @@ def main():
     ckpt = torch.load(os.path.join(REPO, args.run_dir, "best.pt"),
                       map_location="cpu", weights_only=False)
 
+    saved_protos = None
+    if args.use_saved_protos and ckpt.get("protos") is not None:
+        saved_protos = ckpt["protos"][0]
     models = {}
     for cid in sorted(loaders):
         m = client_models[cid].to(device)
@@ -186,8 +195,8 @@ def main():
         after_data[cid] = dict(ftr=ftr, ytr=ytr, fva=fva, lva=lva_after,
                                fte=fte, lte=lte_after, yte=yte, names=names)
 
-    before = {cid: adpr_predict(before_data, cid) for cid in before_data}
-    after = {cid: adpr_predict(after_data, cid) for cid in after_data}
+    before = {cid: adpr_predict(before_data, cid, saved_protos) for cid in before_data}
+    after = {cid: adpr_predict(after_data, cid, saved_protos) for cid in after_data}
 
     src = {}
     for g, cids in GROUPS.items():
