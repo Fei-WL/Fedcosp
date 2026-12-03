@@ -15,7 +15,7 @@
 ``[B, 1024, 1]``，因此这里默认按 1D 振动信号设计（首层大核 + 步长，等价 WDCNN 的宽带
 感受野），不引入任何时序 transformer 组件。
 """
-
+ 
 import torch
 import torch.nn as nn
 
@@ -77,6 +77,41 @@ class SmallCNN1D(nn.Module):
             raise ValueError("输入应为 [B, L, C]，实际 %s" % (tuple(x_enc.shape),))
         x = x_enc.transpose(1, 2).contiguous()          # [B, C, L]
         return self.project(self.features(x))
+
+
+
+
+def _gn_groups(channels):
+    for g in (8, 4, 2, 1):
+        if channels % g == 0:
+            return g
+    return 1
+
+
+def convert_norm(module, mode="gn"):
+    """把模块内所有 BatchNorm1d 替换为 GroupNorm（mode='gn'）或 LayerNorm 等价（mode='ln'）。
+
+    - gn: 每组 8 通道（不能整除时自动降为 4/2/1）；
+    - ln: 等价于 GroupNorm(1, C)（逐样本按通道归一化，不依赖 batch 类别组成）。
+    仅替换 BatchNorm1d；用于 prototype/backbone 分支，避免 FedBN 的私有统计漂移。
+    """
+    mode = str(mode).lower()
+    for name, child in list(module.named_children()):
+        if isinstance(child, nn.BatchNorm1d):
+            c = child.num_features
+            if mode == "ln":
+                new = nn.GroupNorm(1, c, affine=child.affine)
+            else:
+                new = nn.GroupNorm(_gn_groups(c), c, affine=child.affine)
+            if child.affine:
+                # 复制 BN 的 affine 参数（BN 初始 gamma=1, beta=0；GroupNorm 同）
+                with torch.no_grad():
+                    new.weight.copy_(child.weight)
+                    new.bias.copy_(child.bias)
+            setattr(module, name, new)
+        else:
+            convert_norm(child, mode)
+    return module
 
 
 BACKBONES = {"smallcnn": SmallCNN1D}

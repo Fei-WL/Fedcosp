@@ -1079,6 +1079,9 @@ def build_experiment(cfg, base_dir=None, setting=None, clients=None, device_spec
         if hetero and position > 0:
             model.backbone = _make_backbone(position).to(device)
         model.fine_head = nn.Linear(shared_dim + private_dim, num_classes)
+        norm_mode = str(params.get("norm_mode", "fedbn")).lower()
+        if norm_mode in ("gn", "ln"):
+            convert_norm(model.backbone, norm_mode)
         client_models[client_id] = model
     return loaders, client_models, device, shared_dim
 
@@ -1311,6 +1314,9 @@ def main(argv=None):
                         help="CL-peer 分母屏蔽本地缺失类（缺失类不作为负样本）")
     parser.add_argument("--peer-anchor-alpha", type=float, default=None,
                         help="2 客户端组 peer 原型向 self 原型收缩系数（0~1）")
+    parser.add_argument("--norm-mode", default=None,
+                        choices=[None, "fedbn", "gn", "ln"],
+                        help="backbone 归一化：fedbn=默认 BN；gn=GroupNorm；ln=GroupNorm(1,C)")
     parser.add_argument("--share-bn", action="store_true",
                         help="聚合 BN running 统计量（关闭 FedBN，用于坐标一致性诊断）")
     parser.add_argument("--group-bn", action="store_true",
@@ -1391,6 +1397,8 @@ def main(argv=None):
         cfg.setdefault("fedcosp", {})["cl_peer_mask_missing"] = True
     if args.peer_anchor_alpha is not None:
         cfg.setdefault("fedcosp", {})["peer_anchor_alpha"] = float(args.peer_anchor_alpha)
+    if args.norm_mode is not None:
+        cfg.setdefault("model", {}).setdefault("params", {})["norm_mode"] = args.norm_mode
     if args.share_bn:
         cfg.setdefault("fedcosp", {})["share_bn_buffers"] = True
     if args.group_bn:
