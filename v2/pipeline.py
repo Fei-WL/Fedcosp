@@ -614,6 +614,11 @@ class Server(object):
         # Step2: 单 donor（组内仅 2 客户端）时 peer 原型向自身原型收缩的 anchor 系数
         self.peer_anchor_alpha = float(
             cfg.get("fedcosp", {}).get("peer_anchor_alpha", 0.0) or 0.0)
+        # Step3b: BN 统计共享范围：local(FedBN) / global / group（组内共享）
+        self.bn_share_scope = str(
+            cfg.get("fedcosp", {}).get("bn_share_scope",
+                                       "global" if SHARE_BN_BUFFERS else "local")).lower()
+        self.group_bn = {}
         self.fedfa = bool(cfg.get("fedcosp", {}).get("fedfa", False))
         self.style_stats = None
         self.group_of = group_of
@@ -635,6 +640,39 @@ class Server(object):
         self.best = None
         self.history = []
         self.rounds_without_improvement = 0
+
+    def _bn_state(self, model):
+        st = model.state_dict()
+        suffixes = ("running_mean", "running_var", "num_batches_tracked")
+        return {n: tt.detach().cpu() for n, tt in st.items() if n.endswith(suffixes)}
+
+    def _average_group_bn(self, results=None):
+        by_group = {}
+        for cid in sorted(self.clients):
+            if results is None:
+                w = 1.0
+            else:
+                w = float(next(r["num_examples"] for r in results if r["client_id"] == cid))
+            gid = self.group_of.get(cid, cid)
+            by_group.setdefault(gid, []).append((self._bn_state(self.clients[cid].model), w))
+        out = {}
+        for gid, entries in by_group.items():
+            tot = sum(w for _s, w in entries)
+            out[gid] = {}
+            for n in entries[0][0].keys():
+                if n.endswith("num_batches_tracked"):
+                    out[gid][n] = entries[0][0][n]
+                else:
+                    out[gid][n] = sum(st[n].float() * w for st, w in entries) / tot
+        return out
+
+    def _load_group_bn(self, client_id):
+        if self.bn_share_scope != "group":
+            return
+        gid = self.group_of.get(client_id, client_id)
+        bn = self.group_bn.get(gid)
+        if bn:
+            load_state(self.clients[client_id].model, bn)
 
     def summarize(self, split):
         per_client, coarse = {}, {}
@@ -759,6 +797,8 @@ class Server(object):
         selected = sorted(self.clients)
         if aggregate:
             self.global_shared = split_state(self.clients[selected[0]].model)[0]
+            if self.bn_share_scope == "group":
+                self.group_bn = self._average_group_bn(None)
         for round_idx in range(self.rounds):
             started = time.time()
             results = []
@@ -766,6 +806,7 @@ class Server(object):
                 client = self.clients[client_id]
                 if self.global_shared is not None:
                     load_state(client.model, self.global_shared)
+                    self._load_group_bn(client_id)
                 client_bank = self.banks[self.group_of.get(client_id)] if use_pem else None
                 results.append(client.train_round(weights, use_coarse, client_bank,
                                                   reference_shared=self.global_shared,
@@ -781,8 +822,11 @@ class Server(object):
                 states = [split_state(self.clients[item["client_id"]].model)[0]
                           for item in results]
                 self.global_shared = fedavg(states, weights_by_samples)
+                if self.bn_share_scope == "group":
+                    self.group_bn = self._average_group_bn(results)
                 for client_id in selected:
                     load_state(self.clients[client_id].model, self.global_shared)
+                    self._load_group_bn(client_id)
             if self.proto_baseline != "none":
                 self._update_prototypes(results)
 
@@ -1049,6 +1093,9 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
 
     fedcosp = cfg.get("fedcosp", {})
     set_share_bn_buffers(bool(fedcosp.get("share_bn_buffers", True)))
+    if str(fedcosp.get("bn_share_scope", "")).lower() == "group":
+        # 组内共享 BN：BN buffer 不进入全局 fedavg，由 Server 按组平均
+        set_share_bn_buffers(False)
     weights = {"coarse": 0.0, "align": 0.0, "sep": 0.0, "balance": 0.0}
     if mode == "full":
         raw = dict(fedcosp.get("loss_weights", {}))
@@ -1248,6 +1295,8 @@ def main(argv=None):
                         help="2 客户端组 peer 原型向 self 原型收缩系数（0~1）")
     parser.add_argument("--share-bn", action="store_true",
                         help="聚合 BN running 统计量（关闭 FedBN，用于坐标一致性诊断）")
+    parser.add_argument("--group-bn", action="store_true",
+                        help="BN running 统计量只在组内共享（Step3b）")
     parser.add_argument("--peer-domain-aware", action="store_true")
     parser.add_argument("--mpc-weight", type=float, default=None)
     parser.add_argument("--mpc-tau", type=float, default=None)
@@ -1324,6 +1373,9 @@ def main(argv=None):
         cfg.setdefault("fedcosp", {})["peer_anchor_alpha"] = float(args.peer_anchor_alpha)
     if args.share_bn:
         cfg.setdefault("fedcosp", {})["share_bn_buffers"] = True
+    if args.group_bn:
+        cfg.setdefault("fedcosp", {})["bn_share_scope"] = "group"
+        cfg.setdefault("fedcosp", {})["share_bn_buffers"] = False
     if args.mpc_weight is not None:
         cfg.setdefault("fedcosp", {})["mpc_weight"] = float(args.mpc_weight)
     if args.mpc_tau is not None:
