@@ -619,6 +619,9 @@ class Server(object):
             cfg.get("fedcosp", {}).get("bn_share_scope",
                                        "global" if SHARE_BN_BUFFERS else "local")).lower()
         self.group_bn = {}
+        # 仅对客户端数 <= 该值的组共享 BN（0 = 所有组；Step3c 用 3 覆盖 SEU/SDUST）
+        self.bn_share_max_group = int(
+            cfg.get("fedcosp", {}).get("bn_share_max_group", 0) or 0)
         self.fedfa = bool(cfg.get("fedcosp", {}).get("fedfa", False))
         self.style_stats = None
         self.group_of = group_of
@@ -646,6 +649,12 @@ class Server(object):
         suffixes = ("running_mean", "running_var", "num_batches_tracked")
         return {n: tt.detach().cpu() for n, tt in st.items() if n.endswith(suffixes)}
 
+    def _bn_group_ok(self, gid):
+        if self.bn_share_max_group <= 0:
+            return True
+        n = sum(1 for c in self.clients if self.group_of.get(c, c) == gid)
+        return n <= self.bn_share_max_group
+
     def _average_group_bn(self, results=None):
         by_group = {}
         for cid in sorted(self.clients):
@@ -658,6 +667,8 @@ class Server(object):
         out = {}
         for gid, entries in by_group.items():
             tot = sum(w for _s, w in entries)
+            if not self._bn_group_ok(gid):
+                continue
             out[gid] = {}
             for n in entries[0][0].keys():
                 if n.endswith("num_batches_tracked"):
@@ -670,6 +681,8 @@ class Server(object):
         if self.bn_share_scope != "group":
             return
         gid = self.group_of.get(client_id, client_id)
+        if not self._bn_group_ok(gid):
+            return
         bn = self.group_bn.get(gid)
         if bn:
             load_state(self.clients[client_id].model, bn)
@@ -1297,6 +1310,8 @@ def main(argv=None):
                         help="聚合 BN running 统计量（关闭 FedBN，用于坐标一致性诊断）")
     parser.add_argument("--group-bn", action="store_true",
                         help="BN running 统计量只在组内共享（Step3b）")
+    parser.add_argument("--group-bn-max-clients", type=int, default=None,
+                        help="仅对客户端数 <= N 的组做组内 BN 共享（Step3c，3=SEU+SDUST）")
     parser.add_argument("--peer-domain-aware", action="store_true")
     parser.add_argument("--mpc-weight", type=float, default=None)
     parser.add_argument("--mpc-tau", type=float, default=None)
@@ -1376,6 +1391,8 @@ def main(argv=None):
     if args.group_bn:
         cfg.setdefault("fedcosp", {})["bn_share_scope"] = "group"
         cfg.setdefault("fedcosp", {})["share_bn_buffers"] = False
+    if args.group_bn_max_clients is not None:
+        cfg.setdefault("fedcosp", {})["bn_share_max_group"] = int(args.group_bn_max_clients)
     if args.mpc_weight is not None:
         cfg.setdefault("fedcosp", {})["mpc_weight"] = float(args.mpc_weight)
     if args.mpc_tau is not None:
