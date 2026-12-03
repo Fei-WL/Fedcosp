@@ -590,7 +590,8 @@ class Client(object):
 
 # ---------------------------------------------------------------------------------- 服务器
 class Server(object):
-    def __init__(self, clients, cfg, banks, group_of, log, motif_bank=None):
+    def __init__(self, clients, cfg, banks, group_of, log, motif_bank=None,
+                 bn_group_of=None):
         self.clients = clients
         self.cfg = cfg
         # banks: {group_id: PrototypeBank}；group_of: {client_id: group_id}
@@ -625,6 +626,8 @@ class Server(object):
         self.fedfa = bool(cfg.get("fedcosp", {}).get("fedfa", False))
         self.style_stats = None
         self.group_of = group_of
+        # BN 组内共享使用"标签签名组"（不受 group_prototypes 开关影响）
+        self.bn_group_of = bn_group_of or group_of
         self.bank = banks.get(None) if banks else None
         self.log = log
         federated = cfg.get("federated", {})
@@ -652,7 +655,7 @@ class Server(object):
     def _bn_group_ok(self, gid):
         if self.bn_share_max_group <= 0:
             return True
-        n = sum(1 for c in self.clients if self.group_of.get(c, c) == gid)
+        n = sum(1 for c in self.clients if self.bn_group_of.get(c, c) == gid)
         return n <= self.bn_share_max_group
 
     def _average_group_bn(self, results=None):
@@ -662,7 +665,7 @@ class Server(object):
                 w = 1.0
             else:
                 w = float(next(r["num_examples"] for r in results if r["client_id"] == cid))
-            gid = self.group_of.get(cid, cid)
+            gid = self.bn_group_of.get(cid, cid)
             by_group.setdefault(gid, []).append((self._bn_state(self.clients[cid].model), w))
         out = {}
         for gid, entries in by_group.items():
@@ -680,7 +683,7 @@ class Server(object):
     def _load_group_bn(self, client_id):
         if self.bn_share_scope != "group":
             return
-        gid = self.group_of.get(client_id, client_id)
+        gid = self.bn_group_of.get(client_id, client_id)
         if not self._bn_group_ok(gid):
             return
         bn = self.group_bn.get(gid)
@@ -1123,6 +1126,7 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
         signatures.setdefault(gid, names)
         group_of[client_id] = gid
         group_sizes[gid] = max(1, len(names) - 1)          # 组内 fault 类数
+    signature_group_of = dict(group_of)                    # BN 共享用的标签签名组
     group_mode = bool(fedcosp.get("group_prototypes", False)) and mode in ("full", "proto_only")
     if not group_mode:
         group_of = dict((client_id, None) for client_id in client_objs)
@@ -1200,7 +1204,8 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
                else ("按标签组分开" if group_mode else "全局一个"),
                len(group_sizes) if group_mode else 1,
                {gid: bank.num_slots for gid, bank in banks.items()}))
-    server = Server(client_objs, cfg, banks, group_of, log, motif_bank=motif_bank)
+    server = Server(client_objs, cfg, banks, group_of, log, motif_bank=motif_bank,
+                    bn_group_of=signature_group_of)
     summary = server.fit(mode, weights, use_coarse=(mode == "full"), use_pem=use_pem,
                          aggregate=aggregate, motif_bank=motif_bank)
     # 真实生效的运行开关（CLI 覆盖也必须写进来，否则 config_effective.json 无法复现实验）
