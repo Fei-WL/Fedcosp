@@ -173,6 +173,9 @@ class Client(object):
         # Step2: CL-peer 分母屏蔽本地缺失类（缺失类不再作为负样本被排斥）
         self.cl_peer_mask_missing = bool(
             cfg.get("fedcosp", {}).get("cl_peer_mask_missing", False))
+        # 训练期 Parent-Anchor 关系约束（Fault 父锚残差方向 + Normal→Fault 父方向一致性）
+        self.parent_loss_weight = float(
+            cfg.get("fedcosp", {}).get("parent_loss_weight", 0.0) or 0.0)
 
     def _optimizer(self):
         parameters = [p for p in self.model.parameters() if p.requires_grad]
@@ -235,6 +238,28 @@ class Client(object):
                     vecs.append(vec.to(self.device))
             if len(rows) >= 2:
                 mpc_mat = nn.functional.normalize(torch.stack(vecs, 0), dim=1)
+        parent_loss = None
+        if self.parent_loss_weight > 0 and local_protos and peer_protos:
+            n_idx = int(self.normal_index)
+            local_fault = [c for c in local_protos if int(c) != n_idx]
+            peer_fault = [c for c in peer_protos if int(c) != n_idx]
+            shared = [c for c in local_protos if c in peer_protos and int(c) != n_idx]
+            if local_fault and peer_fault and shared:
+                pFl = torch.stack([local_protos[c] for c in local_fault]).mean(0).to(self.device)
+                pFp = torch.stack([peer_protos[c] for c in peer_fault]).mean(0).to(self.device)
+                dl = torch.nn.functional.normalize(
+                    torch.stack([local_protos[c] for c in shared]).to(self.device) - pFl, dim=1)
+                dp = torch.nn.functional.normalize(
+                    torch.stack([peer_protos[c] for c in shared]).to(self.device) - pFp, dim=1)
+                loss_fault = (1.0 - (dl * dp).sum(dim=1)).mean()
+                loss_parent = loss_fault.new_zeros(())
+                if n_idx in local_protos and n_idx in peer_protos:
+                    pNl = local_protos[n_idx].to(self.device)
+                    pNp = peer_protos[n_idx].to(self.device)
+                    dNl = torch.nn.functional.normalize((pFl - pNl).unsqueeze(0), dim=1)
+                    dNp = torch.nn.functional.normalize((pFp - pNp).unsqueeze(0), dim=1)
+                    loss_parent = 1.0 - (dNl * dNp).sum(dim=1).mean()
+                parent_loss = loss_fault + loss_parent
         proto_mat, proto_valid, proto_w = None, None, 0.0
         if global_protos and self.proto_baseline != "none" and self.proto_weight > 0:
             proto_dim = int(getattr(self.model, "prototype_dim", self.model.shared_dim))
@@ -318,6 +343,11 @@ class Client(object):
                     loss = loss + cl_w * cl_loss
                     totals[cl_name] = totals.get(cl_name, 0.0) + float(
                         cl_loss.detach().item()) * int(row_ok.sum())
+
+                if parent_loss is not None:
+                    loss = loss + self.parent_loss_weight * parent_loss
+                    totals["parent"] = totals.get("parent", 0.0) + float(
+                        parent_loss.detach().item()) * int(target.shape[0])
 
                 if use_coarse and weights["coarse"] > 0:
                     coarse_loss = nn.functional.cross_entropy(outputs["coarse_logits"],
@@ -453,6 +483,7 @@ class Client(object):
                 "pem": totals["pem"] / max(1, pem_batches),
                 "motif": totals["motif"] / max(1, motif_batches),
                 "proto": totals.get("proto", 0.0) / max(1, seen),
+                "parent": totals.get("parent", 0.0) / max(1, seen),
                 "class_sums": proto_sums.detach().cpu(),
                 "class_counts": proto_counts.detach().cpu(),
                 "style_mean": style_sum / max(1, style_n),
@@ -1310,6 +1341,8 @@ def main(argv=None):
     parser.add_argument("--peer-weight-mode", default=None,
                         choices=["counts", "sqrtn", "reliability"])
     parser.add_argument("--peer-ema", type=float, default=None)
+    parser.add_argument("--parent-loss-weight", type=float, default=None,
+                        help="训练期 Parent-Anchor 关系约束权重（0=关闭）")
     parser.add_argument("--cl-peer-mask-missing", action="store_true",
                         help="CL-peer 分母屏蔽本地缺失类（缺失类不作为负样本）")
     parser.add_argument("--peer-anchor-alpha", type=float, default=None,
@@ -1393,6 +1426,8 @@ def main(argv=None):
         cfg.setdefault("fedcosp", {})["peer_ema"] = float(args.peer_ema)
     if args.peer_domain_aware:
         cfg.setdefault("fedcosp", {})["peer_domain_aware"] = True
+    if args.parent_loss_weight is not None:
+        cfg.setdefault("fedcosp", {})["parent_loss_weight"] = float(args.parent_loss_weight)
     if args.cl_peer_mask_missing:
         cfg.setdefault("fedcosp", {})["cl_peer_mask_missing"] = True
     if args.peer_anchor_alpha is not None:
