@@ -170,6 +170,9 @@ class Client(object):
         self.fedfa_alpha = float(cfg.get("fedcosp", {}).get("fedfa_alpha", 0.5) or 0.5)
         self.mpc_weight = float(cfg.get("fedcosp", {}).get("mpc_weight", 0.0) or 0.0)
         self.mpc_tau = float(cfg.get("fedcosp", {}).get("mpc_tau", 0.1) or 0.1)
+        # Step2: CL-peer 分母屏蔽本地缺失类（缺失类不再作为负样本被排斥）
+        self.cl_peer_mask_missing = bool(
+            cfg.get("fedcosp", {}).get("cl_peer_mask_missing", False))
 
     def _optimizer(self):
         parameters = [p for p in self.model.parameters() if p.requires_grad]
@@ -299,6 +302,13 @@ class Client(object):
                 for cl_name, (cl_mat, cl_valid, cl_w) in cl_mats.items():
                     emb_cl = outputs.get("prototype_embedding", outputs["shared_embedding"])
                     emb_cl = nn.functional.normalize(emb_cl, dim=1)
+                    if cl_name == "cl_peer" and self.cl_peer_mask_missing:
+                        visible = torch.zeros(self.num_classes, dtype=torch.bool,
+                                               device=self.device)
+                        for _c in self.seen_class_ids:
+                            if 0 <= int(_c) < self.num_classes:
+                                visible[int(_c)] = True
+                        cl_valid = cl_valid & visible
                     cl_logits = emb_cl @ cl_mat.t() / self.cl_tau
                     cl_logits = cl_logits.masked_fill(~cl_valid.unsqueeze(0), -1e9)
                     row_ok = cl_valid[target]
@@ -601,6 +611,9 @@ class Server(object):
         self.peer_weight_mode = str(cfg.get("fedcosp", {}).get("peer_weight_mode", "counts")).lower()
         self.peer_ema = float(cfg.get("fedcosp", {}).get("peer_ema", 0.0) or 0.0)
         self.peer_domain_aware = bool(cfg.get("fedcosp", {}).get("peer_domain_aware", False))
+        # Step2: 单 donor（组内仅 2 客户端）时 peer 原型向自身原型收缩的 anchor 系数
+        self.peer_anchor_alpha = float(
+            cfg.get("fedcosp", {}).get("peer_anchor_alpha", 0.0) or 0.0)
         self.fedfa = bool(cfg.get("fedcosp", {}).get("fedfa", False))
         self.style_stats = None
         self.group_of = group_of
@@ -849,6 +862,10 @@ class Server(object):
                                         ws = [n for _o, _p, n in entries]
                                 tot = sum(ws)
                                 agg = sum(w * p for (_o, p, _n), w in zip(entries, ws)) / max(tot, 1e-8)
+                                if (self.peer_anchor_alpha > 0 and len(cids) == 2
+                                        and cls in own):
+                                    agg = ((1.0 - self.peer_anchor_alpha) * agg
+                                           + self.peer_anchor_alpha * own[cls])
                                 old = self.peer_protos.get(client_id, {}).get(cls)
                                 if old is not None and self.peer_ema > 0:
                                     agg = self.peer_ema * old + (1.0 - self.peer_ema) * agg
@@ -1225,6 +1242,12 @@ def main(argv=None):
     parser.add_argument("--peer-weight-mode", default=None,
                         choices=["counts", "sqrtn", "reliability"])
     parser.add_argument("--peer-ema", type=float, default=None)
+    parser.add_argument("--cl-peer-mask-missing", action="store_true",
+                        help="CL-peer 分母屏蔽本地缺失类（缺失类不作为负样本）")
+    parser.add_argument("--peer-anchor-alpha", type=float, default=None,
+                        help="2 客户端组 peer 原型向 self 原型收缩系数（0~1）")
+    parser.add_argument("--share-bn", action="store_true",
+                        help="聚合 BN running 统计量（关闭 FedBN，用于坐标一致性诊断）")
     parser.add_argument("--peer-domain-aware", action="store_true")
     parser.add_argument("--mpc-weight", type=float, default=None)
     parser.add_argument("--mpc-tau", type=float, default=None)
@@ -1295,6 +1318,12 @@ def main(argv=None):
         cfg.setdefault("fedcosp", {})["peer_ema"] = float(args.peer_ema)
     if args.peer_domain_aware:
         cfg.setdefault("fedcosp", {})["peer_domain_aware"] = True
+    if args.cl_peer_mask_missing:
+        cfg.setdefault("fedcosp", {})["cl_peer_mask_missing"] = True
+    if args.peer_anchor_alpha is not None:
+        cfg.setdefault("fedcosp", {})["peer_anchor_alpha"] = float(args.peer_anchor_alpha)
+    if args.share_bn:
+        cfg.setdefault("fedcosp", {})["share_bn_buffers"] = True
     if args.mpc_weight is not None:
         cfg.setdefault("fedcosp", {})["mpc_weight"] = float(args.mpc_weight)
     if args.mpc_tau is not None:
