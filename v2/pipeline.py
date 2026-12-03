@@ -42,7 +42,7 @@ from data_provider.federated_dataset import load_client_desc  # noqa: E402
 from federated.aggregation import fedavg  # noqa: E402
 from federated.metrics import (aggregate_client_metrics, binary_metrics,  # noqa: E402
                                multiclass_metrics, per_client_key)
-from v2.backbones import build_backbone  # noqa: E402
+from v2.backbones import build_backbone, convert_norm  # noqa: E402
 from v2.model import FedCoSPNet  # noqa: E402
 from v2.proto_module import (PrototypeBank, check_stat, class_means,  # noqa: E402
                              prototype_contrastive_loss, slot_stats_from_directions,
