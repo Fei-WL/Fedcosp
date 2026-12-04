@@ -192,10 +192,57 @@ class Client(object):
                                    weight_decay=self.weight_decay)
         raise ValueError("不支持的优化器 %r" % self.optimizer_name)
 
+    def _fedsc_loss(self, emb, target, fedsc_rel, fedsc_co, tau=0.05):
+        """FedSC 忠实版：RPCL（多正/多负原型 InfoNCE）+ CPDR（特征到一致原型 MSE）。
+        参考官方实现 main_fedsc.py / infonce_lcl.py。
+        负样本集合包含所有类的 relational prototypes（含本地缺失类），
+        这是 FedSC 的原始行为；masked variant 另行实现。
+        """
+        z = nn.functional.normalize(emb, dim=1)
+        rpcl_terms, rpcl_n = [], 0
+        for y in target.unique():
+            y_int = int(y.item())
+            pos_list = fedsc_rel.get(y_int)
+            if not pos_list:
+                continue
+            mask = target == y
+            if int(mask.sum()) == 0:
+                continue
+            pos = torch.stack([v.to(self.device) for v in pos_list], 0).mean(0)
+            pos = nn.functional.normalize(pos.unsqueeze(0), dim=1)
+            negs = []
+            for c, vs in fedsc_rel.items():
+                if int(c) == y_int:
+                    continue
+                negs.extend(vs)
+            if not negs:
+                continue
+            neg = nn.functional.normalize(
+                torch.stack([v.to(self.device) for v in negs], 0), dim=1)
+            q = z[mask]
+            logits = torch.cat([(q @ pos.t()) / tau, (q @ neg.t()) / tau], dim=1)
+            labels = torch.zeros(q.size(0), dtype=torch.long, device=self.device)
+            rpcl_terms.append(nn.functional.cross_entropy(logits, labels))
+            rpcl_n += q.size(0)
+        rpcl = (sum(rpcl_terms) / max(1, len(rpcl_terms))) if rpcl_terms else None
+        cpdr = None
+        if fedsc_co:
+            co_target = torch.zeros_like(emb)
+            co_valid = torch.zeros(target.size(0), dtype=torch.bool, device=self.device)
+            for y in target.unique():
+                y_int = int(y.item())
+                if y_int in fedsc_co:
+                    m = target == y
+                    co_target[m] = fedsc_co[y_int].to(self.device)
+                    co_valid[m] = True
+            if bool(co_valid.any()):
+                cpdr = nn.functional.mse_loss(emb[co_valid], co_target[co_valid])
+        return rpcl, cpdr
+
     def train_round(self, weights, use_coarse, bank, reference_shared=None,
                     fedprox_mu=0.0, motif_bank=None, align_protos=None,
                     local_protos=None, peer_protos=None, global_protos=None,
-                    style_stats=None):
+                    style_stats=None, fedsc_rel=None, fedsc_co=None):
         self.model.train()
         optimizer = self._optimizer()
         reference = None
@@ -261,7 +308,8 @@ class Client(object):
                     loss_parent = 1.0 - (dNl * dNp).sum(dim=1).mean()
                 parent_loss = loss_fault + loss_parent
         proto_mat, proto_valid, proto_w = None, None, 0.0
-        if global_protos and self.proto_baseline != "none" and self.proto_weight > 0:
+        if (global_protos and self.proto_baseline != "none"
+                and self.proto_baseline != "fedsc_faithful" and self.proto_weight > 0):
             proto_dim = int(getattr(self.model, "prototype_dim", self.model.shared_dim))
             proto_mat = torch.zeros(self.num_classes, proto_dim, device=self.device)
             proto_valid = torch.zeros(self.num_classes, dtype=torch.bool, device=self.device)
@@ -316,6 +364,17 @@ class Client(object):
                     fine_logits = fine_logits + allowed
                 loss = nn.functional.cross_entropy(fine_logits, target)
                 totals["fine"] += float(loss.detach().item()) * int(target.shape[0])
+                if self.proto_baseline == "fedsc_faithful" and fedsc_rel and fedsc_co:
+                    emb_fs = outputs.get("prototype_embedding", outputs["shared_embedding"])
+                    rpcl, cpdr = self._fedsc_loss(emb_fs, target, fedsc_rel, fedsc_co)
+                    if rpcl is not None:
+                        loss = loss + rpcl
+                        totals["fedsc_rpcl"] = totals.get("fedsc_rpcl", 0.0) + float(
+                            rpcl.detach().item()) * int(target.shape[0])
+                    if cpdr is not None:
+                        loss = loss + cpdr
+                        totals["fedsc_cpdr"] = totals.get("fedsc_cpdr", 0.0) + float(
+                            cpdr.detach().item()) * int(target.shape[0])
                 if align_mat is not None:
                     emb = outputs.get("prototype_embedding", outputs["shared_embedding"])
                     emb = nn.functional.normalize(emb, dim=1)
@@ -484,6 +543,8 @@ class Client(object):
                 "motif": totals["motif"] / max(1, motif_batches),
                 "proto": totals.get("proto", 0.0) / max(1, seen),
                 "parent": totals.get("parent", 0.0) / max(1, seen),
+                "fedsc_rpcl": totals.get("fedsc_rpcl", 0.0) / max(1, seen),
+                "fedsc_cpdr": totals.get("fedsc_cpdr", 0.0) / max(1, seen),
                 "class_sums": proto_sums.detach().cpu(),
                 "class_counts": proto_counts.detach().cpu(),
                 "style_mean": style_sum / max(1, style_n),
@@ -637,6 +698,9 @@ class Server(object):
         self.proto_margin = float(cfg.get("fedcosp", {}).get("proto_margin", 0.0) or 0.0)
         self.global_protos = {}
         self.proto_params = {}
+        # FedSC 忠实版：relational prototypes（每客户端每类）与 consistent prototypes
+        self.fedsc_rel = {}
+        self.fedsc_co = {}
         self.cl_peer_weight = float(cfg.get("fedcosp", {}).get("cl_peer_weight", 0.0) or 0.0)
         self.align_weight = float(cfg.get("fedcosp", {}).get("align_loss", 0.0) or 0.0)
         self.stats_every = int(cfg.get("fedcosp", {}).get("motif", {}).get("stats_every", 5))
@@ -765,9 +829,72 @@ class Server(object):
         names = tuple(self.clients[client_id].class_names)
         return self.global_protos.get(names)
 
+    def _update_fedsc_prototypes(self, results):
+        """FedSC 忠实版服务器端：relational prototypes + consistent prototypes。"""
+        groups = {}
+        for item in results:
+            cid = item["client_id"]
+            client = self.clients[cid]
+            sums = item.get("class_sums")
+            counts = item.get("class_counts")
+            if sums is None or counts is None:
+                continue
+            K = int(counts.numel())
+            protos = {}
+            for c in range(K):
+                if float(counts[c]) > 0:
+                    protos[c] = (sums[c] / counts[c]).float()
+            if protos:
+                groups.setdefault(tuple(client.class_names), []).append((cid, protos, counts))
+        for names, entries in groups.items():
+            K = int(entries[0][2].numel())
+            N = sum(float(counts.sum()) for _cid, _protos, counts in entries)
+            if N <= 0:
+                continue
+            dis = {}
+            for cid, protos, counts in entries:
+                n = max(float(counts.sum()), 1.0)
+                p = counts.float() / n
+                uniform = 1.0 / K
+                dis[cid] = float(torch.sqrt(0.5 * ((p - uniform) ** 2).sum()))
+            dsum = sum(dis.values())
+            weights = {}
+            for cid, protos, counts in entries:
+                n = max(float(counts.sum()), 1.0)
+                tval = n / N - (dis[cid] / dsum if dsum > 0 else 0.0)
+                weights[cid] = float(torch.sigmoid(torch.tensor(tval)))
+            wsum = sum(weights.values())
+            for cid in list(weights):
+                weights[cid] = float(weights[cid]) / max(wsum, 1e-9)
+            rel = {}
+            for c in range(K):
+                pairs = [(cid, protos[c]) for cid, protos, _counts in entries if c in protos]
+                if not pairs:
+                    continue
+                if len(pairs) == 1:
+                    rel[c] = [pairs[0][1]]
+                    continue
+                mat = torch.stack([v for _cid, v in pairs], 0)
+                dists = torch.cdist(mat, mat, p=2)
+                dists.fill_diagonal_(float("inf"))
+                _vals, nn = torch.min(dists, dim=1)
+                rel[c] = [(mat[i] + mat[int(nn[i])]) * 0.5 for i in range(len(pairs))]
+            co = {}
+            for c, vecs in rel.items():
+                cids = [cid for cid, protos, _counts in entries if c in protos]
+                w = torch.tensor([weights[cid] for cid in cids], dtype=torch.float32)
+                co[c] = (torch.stack(vecs, 0) * w.unsqueeze(1)).sum(0) / w.sum().clamp_min(1e-9)
+            self.fedsc_rel[names] = rel
+            self.fedsc_co[names] = co
+            # 供 ADPR 读出使用：用 consistent prototypes 作为组内全局原型
+            self.global_protos[names] = co
+
     def _update_prototypes(self, results):
         """用本轮客户端上行类均值更新组内全局原型（FedProto/FedTGP/FedGP/FedSC/FedPLVM）。"""
         if self.proto_baseline == "none":
+            return
+        if self.proto_baseline == "fedsc_faithful":
+            self._update_fedsc_prototypes(results)
             return
         groups = {}
         for item in results:
@@ -863,7 +990,9 @@ class Server(object):
                                                   local_protos=self.local_protos.get(client_id),
                                                   peer_protos=self.peer_protos.get(client_id),
                                                   global_protos=self._protos_for(client_id),
-                                                  style_stats=self.style_stats))
+                                                  style_stats=self.style_stats,
+                                                  fedsc_rel=self.fedsc_rel.get(tuple(client.class_names)),
+                                                  fedsc_co=self.fedsc_co.get(tuple(client.class_names))))
             if self.global_shared is not None:
                 weights_by_samples = [item["num_examples"] for item in results]
                 states = [split_state(self.clients[item["client_id"]].model)[0]
@@ -1364,8 +1493,9 @@ def main(argv=None):
     parser.add_argument("--motif-loss-scale", type=float, default=None,
                         help="motif 损失缩放（0=关闭 motif 损失，仅保留槽位统计）")
     parser.add_argument("--proto-baseline", default=None,
-                        choices=[None, "fedproto", "fedtgp", "fedgp", "fedsc", "fedplvm", "fedmr"],
-                        help="原型基线：fedproto/fedtgp/fedgp/fedsc/fedplvm/fedmr")
+                        choices=[None, "fedproto", "fedtgp", "fedgp", "fedsc", "fedsc_faithful",
+                                 "fedplvm", "fedmr"],
+                        help="原型基线：fedproto/fedtgp/fedgp/fedsc/fedsc_faithful/fedplvm/fedmr")
     parser.add_argument("--proto-weight", type=float, default=None)
     parser.add_argument("--proto-tau", type=float, default=None)
     parser.add_argument("--proto-margin", type=float, default=None)
