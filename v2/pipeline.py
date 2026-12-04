@@ -179,6 +179,7 @@ class Client(object):
         # Step2+：visible-class peer-consensus feature consistency（CPDR 式）
         self.consist_weight = float(
             cfg.get("fedcosp", {}).get("consist_weight", 0.0) or 0.0)
+        self.consist_enabled = True
 
     def _optimizer(self):
         parameters = [p for p in self.model.parameters() if p.requires_grad]
@@ -289,7 +290,7 @@ class Client(object):
             if len(rows) >= 2:
                 mpc_mat = nn.functional.normalize(torch.stack(vecs, 0), dim=1)
         consist_mat = None
-        if self.consist_weight > 0 and peer_protos:
+        if self.consist_weight > 0 and self.consist_enabled and peer_protos:
             proto_dim = int(getattr(self.model, "prototype_dim", self.model.shared_dim))
             consist_mat = torch.zeros(self.num_classes, proto_dim, device=self.device)
             consist_valid = torch.zeros(self.num_classes, dtype=torch.bool, device=self.device)
@@ -726,6 +727,8 @@ class Server(object):
         # FedSC 忠实版：relational prototypes（每客户端每类）与 consistent prototypes
         self.fedsc_rel = {}
         self.fedsc_co = {}
+        self.consist_max_group = int(
+            cfg.get("fedcosp", {}).get("consist_max_group", 0) or 0)
         self.cl_peer_weight = float(cfg.get("fedcosp", {}).get("cl_peer_weight", 0.0) or 0.0)
         self.align_weight = float(cfg.get("fedcosp", {}).get("align_loss", 0.0) or 0.0)
         self.stats_every = int(cfg.get("fedcosp", {}).get("motif", {}).get("stats_every", 5))
@@ -1007,6 +1010,9 @@ class Server(object):
                     load_state(client.model, self.global_shared)
                     self._load_group_bn(client_id)
                 client_bank = self.banks[self.group_of.get(client_id)] if use_pem else None
+                if self.consist_max_group > 0:
+                    gsize = sum(1 for c in self.clients if self.group_of.get(c, c) == self.group_of.get(client_id, client_id))
+                    client.consist_enabled = gsize <= self.consist_max_group
                 results.append(client.train_round(weights, use_coarse, client_bank,
                                                   reference_shared=self.global_shared,
                                                   fedprox_mu=self.fedprox_mu,
@@ -1499,6 +1505,8 @@ def main(argv=None):
                         help="训练期 Parent-Anchor 关系约束权重（0=关闭）")
     parser.add_argument("--consist-weight", type=float, default=None,
                         help="Step2+ peer-consensus feature consistency 权重（0=关闭）")
+    parser.add_argument("--consist-max-group-size", type=int, default=None,
+                        help="只在客户端数<=该值的组启用 consistency（0=所有组）")
     parser.add_argument("--cl-peer-mask-missing", action="store_true",
                         help="CL-peer 分母屏蔽本地缺失类（缺失类不作为负样本）")
     parser.add_argument("--peer-anchor-alpha", type=float, default=None,
@@ -1585,6 +1593,8 @@ def main(argv=None):
         cfg.setdefault("fedcosp", {})["peer_domain_aware"] = True
     if args.consist_weight is not None:
         cfg.setdefault("fedcosp", {})["consist_weight"] = float(args.consist_weight)
+    if args.consist_max_group_size is not None:
+        cfg.setdefault("fedcosp", {})["consist_max_group"] = int(args.consist_max_group_size)
     if args.parent_loss_weight is not None:
         cfg.setdefault("fedcosp", {})["parent_loss_weight"] = float(args.parent_loss_weight)
     if args.cl_peer_mask_missing:
