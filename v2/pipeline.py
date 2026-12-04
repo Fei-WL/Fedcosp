@@ -176,6 +176,9 @@ class Client(object):
         # 训练期 Parent-Anchor 关系约束（Fault 父锚残差方向 + Normal→Fault 父方向一致性）
         self.parent_loss_weight = float(
             cfg.get("fedcosp", {}).get("parent_loss_weight", 0.0) or 0.0)
+        # Step2+：visible-class peer-consensus feature consistency（CPDR 式）
+        self.consist_weight = float(
+            cfg.get("fedcosp", {}).get("consist_weight", 0.0) or 0.0)
 
     def _optimizer(self):
         parameters = [p for p in self.model.parameters() if p.requires_grad]
@@ -285,6 +288,16 @@ class Client(object):
                     vecs.append(vec.to(self.device))
             if len(rows) >= 2:
                 mpc_mat = nn.functional.normalize(torch.stack(vecs, 0), dim=1)
+        consist_mat = None
+        if self.consist_weight > 0 and peer_protos:
+            proto_dim = int(getattr(self.model, "prototype_dim", self.model.shared_dim))
+            consist_mat = torch.zeros(self.num_classes, proto_dim, device=self.device)
+            consist_valid = torch.zeros(self.num_classes, dtype=torch.bool, device=self.device)
+            for c, vec in peer_protos.items():
+                if 0 <= int(c) < self.num_classes:
+                    consist_mat[int(c)] = vec.to(self.device)
+                    consist_valid[int(c)] = True
+            consist_mat = nn.functional.normalize(consist_mat, dim=1)
         parent_loss = None
         if self.parent_loss_weight > 0 and local_protos and peer_protos:
             n_idx = int(self.normal_index)
@@ -407,6 +420,17 @@ class Client(object):
                     loss = loss + self.parent_loss_weight * parent_loss
                     totals["parent"] = totals.get("parent", 0.0) + float(
                         parent_loss.detach().item()) * int(target.shape[0])
+
+                if consist_mat is not None:
+                    z_c = nn.functional.normalize(
+                        outputs.get("prototype_embedding", outputs["shared_embedding"]), dim=1)
+                    rows_c = consist_valid[target]
+                    if bool(rows_c.any()):
+                        cos_c = (z_c * consist_mat[target]).sum(dim=1)
+                        consist_loss = (1.0 - cos_c[rows_c]).mean()
+                        loss = loss + self.consist_weight * consist_loss
+                        totals["consist"] = totals.get("consist", 0.0) + float(
+                            consist_loss.detach().item()) * int(rows_c.sum())
 
                 if use_coarse and weights["coarse"] > 0:
                     coarse_loss = nn.functional.cross_entropy(outputs["coarse_logits"],
@@ -545,6 +569,7 @@ class Client(object):
                 "parent": totals.get("parent", 0.0) / max(1, seen),
                 "fedsc_rpcl": totals.get("fedsc_rpcl", 0.0) / max(1, seen),
                 "fedsc_cpdr": totals.get("fedsc_cpdr", 0.0) / max(1, seen),
+                "consist": totals.get("consist", 0.0) / max(1, seen),
                 "class_sums": proto_sums.detach().cpu(),
                 "class_counts": proto_counts.detach().cpu(),
                 "style_mean": style_sum / max(1, style_n),
@@ -1472,6 +1497,8 @@ def main(argv=None):
     parser.add_argument("--peer-ema", type=float, default=None)
     parser.add_argument("--parent-loss-weight", type=float, default=None,
                         help="训练期 Parent-Anchor 关系约束权重（0=关闭）")
+    parser.add_argument("--consist-weight", type=float, default=None,
+                        help="Step2+ peer-consensus feature consistency 权重（0=关闭）")
     parser.add_argument("--cl-peer-mask-missing", action="store_true",
                         help="CL-peer 分母屏蔽本地缺失类（缺失类不作为负样本）")
     parser.add_argument("--peer-anchor-alpha", type=float, default=None,
@@ -1556,6 +1583,8 @@ def main(argv=None):
         cfg.setdefault("fedcosp", {})["peer_ema"] = float(args.peer_ema)
     if args.peer_domain_aware:
         cfg.setdefault("fedcosp", {})["peer_domain_aware"] = True
+    if args.consist_weight is not None:
+        cfg.setdefault("fedcosp", {})["consist_weight"] = float(args.consist_weight)
     if args.parent_loss_weight is not None:
         cfg.setdefault("fedcosp", {})["parent_loss_weight"] = float(args.parent_loss_weight)
     if args.cl_peer_mask_missing:
