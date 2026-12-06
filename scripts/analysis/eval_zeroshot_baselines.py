@@ -107,6 +107,9 @@ def main():
     ap.add_argument("--top-k", type=int, default=2)
     ap.add_argument("--skip-motif", action="store_true",
                     help="无 motif 的基线 checkpoint：跳过 motif 合成，hybrid=donor")
+    ap.add_argument("--readout-anchor", default="none",
+                    choices=["none", "normal", "fault"],
+                    help="ADPR 读出空间：none=绝对原型；normal/fault=减去本地父锚后再算相似度")
     ap.add_argument("--use-saved-protos", action="store_true",
                     help="优先使用 best.pt 中保存的服务器全局原型（原型基线）")
     args = ap.parse_args()
@@ -188,6 +191,39 @@ def main():
         if den <= 0:
             return None
         return num / den
+
+    def local_anchor(cid, kind):
+        if kind == "none":
+            return None
+        e = data[cid]
+        if kind == "normal":
+            return e["means"].get(0)
+        vals = [e["means"][c] for c in e["seen"] if c != 0 and c in e["means"]]
+        return torch.stack(vals).mean(0) if vals else None
+
+    def peer_anchor_agg(cid, kind):
+        if kind == "none":
+            return None
+        vals, ws = [], []
+        for p in groups[data[cid]["names"]]:
+            if p == cid:
+                continue
+            e = data[p]
+            if kind == "normal":
+                if 0 in e["means"]:
+                    vals.append(e["means"][0]); ws.append(1.0)
+            else:
+                rows = [e["means"][c] for c in e["seen"] if c != 0 and c in e["means"]]
+                if rows:
+                    n = sum(float(e["counts"].get(c, 1)) for c in e["seen"] if c != 0)
+                    vals.append(torch.stack(rows).mean(0)); ws.append(n)
+        if not vals:
+            return None
+        w = torch.tensor(ws)
+        return (torch.stack(vals) * w.unsqueeze(1)).sum(0) / w.sum()
+
+    def shift(x, anchor):
+        return x if anchor is None else x - anchor
 
     def alpha_of(cid):
         ratios = []
@@ -301,15 +337,23 @@ def main():
         else:
             pred = (unit_rows(e["fte"]) @ unit_rows(q_motif).t()).argmax(dim=1).numpy()
             rows["motif_synth"][cid] = metrics(y, pred, e)
-        # ours：hybrid + fprq5 路由
+        # ours：hybrid + fprq5 路由（可选 parent-anchor 读出空间）
         if protos_hybrid:
-            lp = unit_rows(torch.stack([e["means"][c].to(device) for c in seen]))
-            seen_va = (unit_rows(e["fva"].to(device)) @ lp.t()).max(dim=1).values
-            seen_te = (unit_rows(e["fte"].to(device)) @ lp.t()).max(dim=1).values
+            a_local = local_anchor(cid, args.readout_anchor)
+            a_peer = peer_anchor_agg(cid, args.readout_anchor)
+            lp = unit_rows(torch.stack([
+                shift(e["means"][c].to(device), None if a_local is None else a_local.to(device))
+                for c in seen]))
+            fva_t = shift(e["fva"].to(device), None if a_local is None else a_local.to(device))
+            fte_t = shift(e["fte"].to(device), None if a_local is None else a_local.to(device))
+            seen_va = (unit_rows(fva_t) @ lp.t()).max(dim=1).values
+            seen_te = (unit_rows(fte_t) @ lp.t()).max(dim=1).values
             keys = sorted(protos_hybrid)
-            mat = torch.stack([protos_hybrid[c] for c in keys])
-            un_va = unit_rows(e["fva"].to(device)) @ unit_rows(mat).t()
-            un_te = unit_rows(e["fte"].to(device)) @ unit_rows(mat).t()
+            mat = torch.stack([
+                shift(protos_hybrid[c].to(device),
+                      None if a_peer is None else a_peer.to(device)) for c in keys])
+            un_va = unit_rows(fva_t) @ unit_rows(mat).t()
+            un_te = unit_rows(fte_t) @ unit_rows(mat).t()
             z_va = (un_va.max(dim=1).values - seen_va).cpu().numpy()
             z_te = (un_te.max(dim=1).values - seen_te).cpu().numpy()
             m_q = float(np.quantile(z_va, 0.95))

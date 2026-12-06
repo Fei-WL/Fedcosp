@@ -1,0 +1,326 @@
+"""Stage 2: episodic conditional prototype transport (ECPT / DeepSets / ELPG).
+
+Given a trained FedSC+groupBN checkpoint:
+  * extract fine features;
+  * build leave-one-class-out episodes from visible classes;
+  * train a transport model to map donor prototypes + shared-class relations to
+    the target-domain missing prototype;
+  * apply it to actual missing classes;
+  * optionally calibrate a unified cosine head with transported prototypes.
+
+Variants:
+  donor     : no learning, donor mean (reference)
+  linear    : residual MLP over (mean donor, mean delta)
+  deepsets  : permutation-invariant donor set encoder
+  elpg      : attention-based donor graph / set encoder
+"""
+import argparse
+import json
+import os
+import random
+import sys
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, REPO)
+
+from data_provider.federated_data import load_config  # noqa: E402
+from data_provider.federated_dataset import load_client_desc  # noqa: E402
+from federated.metrics import multiclass_metrics  # noqa: E402
+from scripts.analysis import stage1_unified_head as s1  # noqa: E402
+from v2.pipeline import build_experiment, load_state  # noqa: E402
+
+GROUPS = {"CWRU": ["Client1", "Client2", "Client3", "Client4"],
+          "SEU": ["Client5", "Client6"],
+          "SDUST": ["Client7", "Client8", "Client9"],
+          "HUST": ["Client10", "Client11", "Client12", "Client13", "Client14"]}
+
+
+def parent_means(feat, y, normal_index):
+    out = {}
+    for p, mask in ((0, y == normal_index), (1, y != normal_index)):
+        if int(mask.sum()) > 0:
+            out[p] = feat[mask].mean(0)
+    return out
+
+
+def make_episode(target_cid, cls, data, parents, normal_index):
+    d = data[target_cid]
+    peers = [p for p in data if p != target_cid and data[p]["names"] == d["names"]]
+    tmu = data[target_cid]["mu"]
+    tset = set(data[target_cid]["seen"])
+    donors, tokens = [], []
+    for p in peers:
+        pd = data[p]
+        if cls not in pd["seen"]:
+            continue
+        shared = sorted((tset & set(pd["seen"])) - {cls})
+        if not shared:
+            continue
+        s_t = torch.stack([tmu[s] for s in shared]).mean(0)
+        s_d = torch.stack([pd["mu"][s] for s in shared]).mean(0)
+        delta = s_t - s_d
+        pn = parents[target_cid].get(0, torch.zeros_like(tmu[cls]))
+        pf = parents[target_cid].get(1, torch.zeros_like(tmu[cls]))
+        pdn = parents[p].get(0, torch.zeros_like(tmu[cls]))
+        pdf = parents[p].get(1, torch.zeros_like(tmu[cls]))
+        tok = torch.cat([pd["mu"][cls], s_t, s_d, delta, pn, pf, pdn, pdf,
+                         torch.tensor([float(len(shared)), float(len(pd["seen"]))],
+                                      device=tmu.device)])
+        tokens.append(tok)
+        donors.append(pd["mu"][cls])
+    if not donors:
+        return None
+    tokens = torch.stack(tokens, 0)
+    mean_donor = F.normalize(torch.stack(donors).mean(0).unsqueeze(0), dim=1).squeeze(0)
+    target = F.normalize(data[target_cid]["mu"][cls].unsqueeze(0), dim=1).squeeze(0)
+    return {"tokens": tokens, "mean_donor": mean_donor, "target": target,
+            "target_cid": target_cid, "cls": cls}
+
+
+class LinearTransport(nn.Module):
+    def __init__(self, in_dim, dim):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(in_dim, dim), nn.ReLU(inplace=True),
+                                 nn.Linear(dim, dim))
+        nn.init.zeros_(self.net[-1].weight); nn.init.zeros_(self.net[-1].bias)
+
+    def forward(self, ep):
+        # tokens already include the two scalar features; keep the full vector
+        return self.net(ep["tokens"].mean(0))
+
+
+class SetTransport(nn.Module):
+    def __init__(self, in_dim, dim, hidden=128):
+        super().__init__()
+        self.enc = nn.Sequential(nn.Linear(in_dim, hidden), nn.ReLU(inplace=True),
+                                 nn.Linear(hidden, hidden), nn.ReLU(inplace=True))
+        self.out = nn.Linear(hidden + dim, dim)
+        nn.init.zeros_(self.out.weight); nn.init.zeros_(self.out.bias)
+
+    def forward(self, ep):
+        h = self.enc(ep["tokens"]).mean(0)
+        return self.out(torch.cat([h, ep["mean_donor"]], 0))
+
+
+class ELPGTransport(nn.Module):
+    def __init__(self, in_dim, dim, hidden=128):
+        super().__init__()
+        self.enc = nn.Sequential(nn.Linear(in_dim, hidden), nn.ReLU(inplace=True),
+                                 nn.Linear(hidden, hidden), nn.ReLU(inplace=True))
+        self.att = nn.Linear(hidden, hidden, bias=False)
+        self.out = nn.Linear(hidden + dim, dim)
+        nn.init.zeros_(self.out.weight); nn.init.zeros_(self.out.bias)
+
+    def forward(self, ep):
+        h = self.enc(ep["tokens"])                       # [N,H]
+        q = h.mean(0, keepdim=True)                     # [1,H]
+        a = torch.softmax((self.att(h) @ q.t()).squeeze(1), dim=0)
+        pooled = (a.unsqueeze(1) * h).sum(0)            # [H]
+        return self.out(torch.cat([pooled, ep["mean_donor"]], 0))
+
+
+def train_transport(kind, dim, train_eps, val_eps, device, epochs=200, lr=1e-3, gamma=0.3):
+    if kind == "donor":
+        return None
+    in_dim = train_eps[0]["tokens"].shape[1]
+    if kind == "linear":
+        model = LinearTransport(in_dim, dim)
+    elif kind == "deepsets":
+        model = SetTransport(in_dim, dim)
+    elif kind == "elpg":
+        model = ELPGTransport(in_dim, dim)
+    else:
+        raise ValueError(kind)
+    model.to(device)
+    opt = torch.optim.Adam(model.parameters(), lr=lr)
+    best, best_val = None, -2.0
+
+    def score(eps):
+        vals = []
+        with torch.no_grad():
+            for ep in eps:
+                pred = F.normalize(ep["mean_donor"] + gamma * model(ep).to(device), dim=0)
+                vals.append(float((pred * ep["target"]).sum()))
+        return float(np.mean(vals))
+
+    for _epoch in range(epochs):
+        random.shuffle(train_eps)
+        for ep in train_eps:
+            pred = F.normalize(ep["mean_donor"] + gamma * model(ep).to(device), dim=0)
+            loss = 1.0 - (pred * ep["target"]).sum()
+            opt.zero_grad(); loss.backward(); opt.step()
+        v = score(val_eps)
+        if v > best_val:
+            best_val = v
+            best = {k: p.detach().clone() for k, p in model.state_dict().items()}
+    if best:
+        model.load_state_dict(best)
+    return model
+
+
+@torch.no_grad()
+def transport_proto(kind, model, ep, gamma=0.3):
+    if kind == "donor" or model is None:
+        return ep["mean_donor"]
+    return F.normalize(ep["mean_donor"] + gamma * model(ep).to(ep["mean_donor"].device), dim=0)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", required=True)
+    ap.add_argument("--setting", required=True)
+    ap.add_argument("--run-dir", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--device", default="cuda:0")
+    ap.add_argument("--transport", default="deepsets",
+                    choices=["donor", "linear", "deepsets", "elpg"])
+    ap.add_argument("--epochs", type=int, default=200)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--gamma", type=float, default=0.3)
+    ap.add_argument("--unified-head", action="store_true")
+    ap.add_argument("--head-epochs", type=int, default=10)
+    ap.add_argument("--head-scale", type=float, default=10.0)
+    ap.add_argument("--virtual-weight", type=float, default=1.0)
+    args = ap.parse_args()
+
+    cfg = load_config(args.config)
+    device = torch.device(args.device)
+    loaders, client_models, device, _ = build_experiment(cfg, setting=args.setting,
+                                                        device_spec=str(device))
+    ckpt = torch.load(os.path.join(REPO, args.run_dir, "best.pt"),
+                      map_location="cpu", weights_only=False)
+    normal_index = int(cfg.get("task", {}).get("normal_local_index", 0))
+    data, parents = {}, {}
+    for cid in sorted(loaders):
+        m = client_models[cid]
+        st = ckpt["clients"][cid]
+        load_state(m, st["shared"]); load_state(m, st["private"]); m.to(device)
+        for p in m.parameters():
+            p.requires_grad = False
+        ftr, ytr = s1.extract(m, loaders[cid]["train"], device)
+        fva, yva = s1.extract(m, loaders[cid]["val"], device)
+        fte, yte = s1.extract(m, loaders[cid]["test"], device)
+        names = list(loaders[cid]["train"].dataset.class_names)
+        desc = load_client_desc(os.path.dirname(loaders[cid]["train"].dataset.inputs_path))
+        seen = [int(c) for c in (desc.get("seen_class_ids") or list(range(len(names))))]
+        K = len(names)
+        mu, var, _, _ = s1.class_stats(ftr, ytr, K)
+        data[cid] = dict(ftr=ftr, ytr=ytr, fva=fva, yva=yva, fte=fte, yte=yte,
+                         names=names, seen=seen, K=K, mu=mu, var=var)
+        parents[cid] = parent_means(ftr, ytr, normal_index)
+
+    # Build leave-one-class-out episodes from visible classes.
+    train_eps, val_eps = [], []
+    for cid in sorted(data):
+        classes = sorted(data[cid]["seen"])
+        for idx, cls in enumerate(classes):
+            ep = make_episode(cid, cls, data, parents, normal_index)
+            if ep is None:
+                continue
+            (val_eps if idx % 3 == 2 else train_eps).append(ep)
+    if not val_eps:
+        val_eps = train_eps[-max(1, len(train_eps) // 5):]
+
+    model = train_transport(args.transport, data[cid]["mu"].shape[1], train_eps,
+                            val_eps, device, epochs=args.epochs, lr=args.lr,
+                            gamma=args.gamma)
+    # Reconstruction metrics
+    def recon(eps):
+        vals = []
+        for ep in eps:
+            pred = transport_proto(args.transport, model, ep, args.gamma)
+            vals.append(float((pred * ep["target"]).sum()))
+        return float(np.mean(vals)) if vals else float("nan")
+    recon_train, recon_val = recon(train_eps), recon(val_eps)
+
+    # Apply transport to actual missing classes, then optionally train unified head.
+    per_client = {}
+    if args.unified_head:
+        for cid in sorted(data):
+            d = data[cid]
+            mu, var = d["mu"].clone(), d["var"].clone()
+            unseen = [c for c in range(d["K"]) if c not in set(d["seen"])]
+            for c in unseen:
+                ep = make_episode_missing(cid, c, data, parents, normal_index)
+                if ep is not None:
+                    mu[c] = transport_proto(args.transport, model, ep, args.gamma)
+                    # donor variance stays as fallback
+            W = s1.train_unified_head(d["ftr"], d["ytr"], mu, var, d["seen"], unseen,
+                                      epochs=args.head_epochs, scale=args.head_scale,
+                                      virtual_weight=args.virtual_weight)
+            metrics = s1.evaluate_head(client_models[cid], loaders[cid]["test"], W,
+                                       10.0, device, d["names"])
+            per_client[cid] = {"all": metrics["macro_f1"],
+                               "seen": float(np.mean([metrics["per_class_f1"][d["names"][c]]
+                                                      for c in d["seen"]])),
+                               "unseen": (float(np.mean([metrics["per_class_f1"][d["names"][c]]
+                                                         for c in unseen])) if unseen else None)}
+
+    result = {"setting": args.setting, "run_dir": args.run_dir,
+              "transport": args.transport,
+              "episodes": {"train": len(train_eps), "val": len(val_eps)},
+              "recon_train": recon_train, "recon_val": recon_val,
+              "per_client": per_client}
+    if per_client:
+        src = {}
+        for g, cids in GROUPS.items():
+            cids = [c for c in cids if c in per_client]
+            if cids:
+                src[g] = {k: float(np.mean([per_client[c][k] for c in cids]))
+                          for k in ("all", "seen", "unseen")}
+        result["source"] = src
+        result["source_macro"] = float(np.mean([v["all"] for v in src.values()]))
+        result["source_macro_seen"] = float(np.mean([v["seen"] for v in src.values()]))
+        result["source_macro_unseen"] = float(np.mean([v["unseen"] for v in src.values()]))
+    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    json.dump(result, open(args.out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    print("transport=%s recon_train=%.4f recon_val=%.4f" %
+          (args.transport, recon_train, recon_val))
+    if per_client:
+        print("source all=%.4f seen=%.4f unseen=%.4f" % (
+            result["source_macro"], result["source_macro_seen"],
+            result["source_macro_unseen"]))
+    print("saved", args.out)
+
+
+def make_episode_missing(target_cid, cls, data, parents, normal_index, base=None):
+    """Episode for a locally missing class: no target prototype, only donors."""
+    d = data[target_cid]
+    peers = [p for p in data if p != target_cid and data[p]["names"] == d["names"]]
+    tset = set(d["seen"])
+    donors, tokens = [], []
+    for p in peers:
+        pd = data[p]
+        if cls not in pd["seen"]:
+            continue
+        shared = sorted(tset & set(pd["seen"]))
+        if not shared:
+            continue
+        s_t = torch.stack([d["mu"][s] for s in shared]).mean(0)
+        s_d = torch.stack([pd["mu"][s] for s in shared]).mean(0)
+        delta = s_t - s_d
+        pn = parents[target_cid].get(0, torch.zeros_like(s_t))
+        pf = parents[target_cid].get(1, torch.zeros_like(s_t))
+        pdn = parents[p].get(0, torch.zeros_like(s_t))
+        pdf = parents[p].get(1, torch.zeros_like(s_t))
+        tok = torch.cat([pd["mu"][cls], s_t, s_d, delta, pn, pf, pdn, pdf,
+                         torch.tensor([float(len(shared)), float(len(pd["seen"]))],
+                                      device=s_t.device)])
+        tokens.append(tok); donors.append(pd["mu"][cls])
+    if not donors:
+        return None
+    mean_donor = F.normalize(torch.stack(donors).mean(0).unsqueeze(0), dim=1).squeeze(0)
+    if base is not None:
+        mean_donor = F.normalize(base.to(mean_donor.device).unsqueeze(0), dim=1).squeeze(0)
+    return {"tokens": torch.stack(tokens, 0),
+            "mean_donor": mean_donor,
+            "target": None, "target_cid": target_cid, "cls": cls}
+
+
+if __name__ == "__main__":
+    main()

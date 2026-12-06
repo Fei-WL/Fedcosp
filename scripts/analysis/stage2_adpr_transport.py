@@ -1,0 +1,191 @@
+"""Attribution check: transported prototypes + original ADPR readout.
+
+Keeps the FedSC+groupBN seen fine head and the original ADPR routing; only the
+unseen donor prototypes are replaced by episodic transport outputs.  This
+separates transport quality from the virtual-feature unified-head side effects.
+"""
+import argparse
+import json
+import os
+import sys
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, REPO)
+
+from data_provider.federated_data import load_config  # noqa: E402
+from data_provider.federated_dataset import load_client_desc  # noqa: E402
+from federated.metrics import multiclass_metrics  # noqa: E402
+from scripts.analysis import head_finetune as hf  # noqa: E402
+from scripts.analysis import stage2_transport as s2  # noqa: E402
+from scripts.analysis.head_finetune import embed, macro  # noqa: E402
+from v2.pipeline import build_experiment, load_state  # noqa: E402
+
+GROUPS = {"CWRU": ["Client1", "Client2", "Client3", "Client4"],
+          "SEU": ["Client5", "Client6"],
+          "SDUST": ["Client7", "Client8", "Client9"],
+          "HUST": ["Client10", "Client11", "Client12", "Client13", "Client14"]}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", required=True)
+    ap.add_argument("--setting", required=True)
+    ap.add_argument("--run-dir", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--device", default="cuda:0")
+    ap.add_argument("--transport", default="elpg",
+                    choices=["donor", "linear", "deepsets", "elpg"])
+    ap.add_argument("--epochs", type=int, default=150)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--fpr", type=float, default=0.95)
+    ap.add_argument("--cal-epochs", type=int, default=10)
+    args = ap.parse_args()
+
+    cfg = load_config(args.config)
+    device = torch.device(args.device)
+    hf.device = device
+    loaders, client_models, device, _ = build_experiment(
+        cfg, setting=args.setting, device_spec=str(device))
+    ckpt = torch.load(os.path.join(REPO, args.run_dir, "best.pt"),
+                      map_location="cpu", weights_only=False)
+    normal_index = int(cfg.get("task", {}).get("normal_local_index", 0))
+    saved_protos = ckpt.get("protos", [None])[0] or {}
+
+    data, parents = {}, {}
+    for cid in sorted(loaders):
+        m = client_models[cid]
+        st = ckpt["clients"][cid]
+        load_state(m, st["shared"]); load_state(m, st["private"]); m.to(device)
+        ftr, ytr, ltr = embed(m, loaders[cid]["train"])
+        fva, yva, lva = embed(m, loaders[cid]["val"])
+        fte, yte, lte = embed(m, loaders[cid]["test"])
+        # Head-only calibration, exactly as the FedSC baseline protocol.
+        params = [p for n, p in m.named_parameters() if n.startswith("fine_head")]
+        for p in m.parameters():
+            p.requires_grad = False
+        for p in params:
+            p.requires_grad = True
+        opt = torch.optim.Adam(params, lr=1e-3)
+        best_state, best_val = None, -1.0
+        for _epoch in range(args.cal_epochs):
+            m.eval()
+            for x, y, _s, mask in loaders[cid]["train"]:
+                x, y, mask = x.to(device), y.reshape(-1).long().to(device), mask.to(device)
+                loss = F.cross_entropy(m(x, mask)["fine_logits"], y)
+                opt.zero_grad(); loss.backward(); opt.step()
+            _, yv, lv = embed(m, loaders[cid]["val"])
+            v = macro(yv.numpy(), lv.argmax(1).numpy(),
+                      sorted(set(yv.numpy().tolist())))
+            if v > best_val:
+                best_val = v
+                best_state = {n: p.detach().clone() for n, p in m.named_parameters()
+                              if n.startswith("fine_head")}
+        with torch.no_grad():
+            for n, p in m.named_parameters():
+                if n in best_state:
+                    p.copy_(best_state[n])
+        _, _, lte = embed(m, loaders[cid]["test"])
+        _, _, lva = embed(m, loaders[cid]["val"])
+        names = list(loaders[cid]["train"].dataset.class_names)
+        desc = load_client_desc(os.path.dirname(loaders[cid]["train"].dataset.inputs_path))
+        seen = [int(c) for c in (desc.get("seen_class_ids") or list(range(len(names))))]
+        K = len(names)
+        mu, var, _, _ = s2.s1.class_stats(ftr, ytr, K)
+        ftr_d = ftr.to(device); ytr_d = ytr.to(device)
+        fva_d = fva.to(device); fte_d = fte.to(device)
+        data[cid] = dict(ftr=ftr_d, ytr=ytr_d, fva=fva_d, yva=yva, lva=lva,
+                         fte=fte_d, yte=yte, lte=lte, names=names, seen=seen,
+                         K=K, mu=mu.to(device), var=var.to(device),
+                         saved=saved_protos.get(tuple(names), {}))
+        parents[cid] = s2.parent_means(ftr_d, ytr_d, normal_index)
+
+    train_eps, val_eps = [], []
+    for cid in sorted(data):
+        for idx, cls in enumerate(sorted(data[cid]["seen"])):
+            ep = s2.make_episode(cid, cls, data, parents, normal_index)
+            if ep is not None:
+                (val_eps if idx % 3 == 2 else train_eps).append(ep)
+    if not val_eps:
+        val_eps = train_eps[-max(1, len(train_eps) // 5):]
+    model = s2.train_transport(args.transport, data[cid]["mu"].shape[1],
+                               train_eps, val_eps, device,
+                               epochs=args.epochs, lr=args.lr, gamma=0.3)
+
+    per_client = {}
+    for cid in sorted(data):
+        d = data[cid]
+        K = len(d["names"])
+        seen = d["seen"]
+        unseen = [c for c in range(K) if c not in set(seen)]
+        # prototypes: seen local; unseen transported prior
+        protos = d["mu"].clone()
+        for c in unseen:
+            saved = d.get("saved", {})
+            if args.transport == "donor" and c in saved:
+                protos[c] = F.normalize(saved[c].to(device).unsqueeze(0), dim=1).squeeze(0)
+                continue
+            saved = d.get("saved", {})
+            base = saved[c] if c in saved else None
+            ep = s2.make_episode_missing(cid, c, data, parents, normal_index, base=base)
+            if ep is not None:
+                protos[c] = s2.transport_proto(args.transport, model, ep, gamma=0.3)
+        seen_mat = F.normalize(torch.stack([protos[c] for c in seen]), dim=1).to(device)
+        donor_mat = (F.normalize(torch.stack([protos[c] for c in unseen]), dim=1).to(device)
+                     if unseen else None)
+        # ADPR exactly as head_finetune
+        head_va = d["lva"].clone()
+        mask_va = torch.full_like(head_va, -1e9); mask_va[:, seen] = 0.0
+        head_va = (head_va + mask_va).argmax(1).numpy()
+        fva = F.normalize(d["fva"].to(device), dim=1)
+        s_seen_va = (fva @ seen_mat.t()).max(1).values
+        if donor_mat is not None:
+            s_un_va = (fva @ donor_mat.t()).max(1).values
+            thr = float(np.quantile((s_un_va - s_seen_va).cpu().numpy(), args.fpr))
+        else:
+            thr = 1e9
+        head_te = d["lte"].clone()
+        mask_te = torch.full_like(head_te, -1e9); mask_te[:, seen] = 0.0
+        head_pred = (head_te + mask_te).argmax(1).numpy()
+        fte = F.normalize(d["fte"].to(device), dim=1)
+        s_seen_te = (fte @ seen_mat.t()).max(1).values
+        pred = head_pred.copy()
+        if donor_mat is not None and unseen:
+            s_un_te = (fte @ donor_mat.t()).max(1).values
+            route = ((s_un_te - s_seen_te) > thr).detach().cpu().numpy()
+            un_pred = np.array(unseen)[(fte @ donor_mat.t()).argmax(1).detach().cpu().numpy()]
+            pred[route] = un_pred[route]
+        y = d["yte"].numpy()
+        per_client[cid] = {
+            "all": macro(y, pred, list(range(K))),
+            "seen": macro(y, pred, seen),
+            "unseen": macro(y, pred, unseen) if unseen else None,
+            "route": int(((s_un_te - s_seen_te) > thr).sum()) if donor_mat is not None and unseen else 0,
+            "n": int(len(y)),
+        }
+
+    src = {}
+    for g, cids in GROUPS.items():
+        cids = [c for c in cids if c in per_client]
+        if cids:
+            src[g] = {k: float(np.mean([per_client[c][k] for c in cids]))
+                      for k in ("all", "seen", "unseen")}
+    result = {"setting": args.setting, "run_dir": args.run_dir,
+              "transport": args.transport, "fpr": args.fpr,
+              "per_client": per_client, "source": src,
+              "source_macro": float(np.mean([v["all"] for v in src.values()])),
+              "source_macro_seen": float(np.mean([v["seen"] for v in src.values()])),
+              "source_macro_unseen": float(np.mean([v["unseen"] for v in src.values()]))}
+    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    json.dump(result, open(args.out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    print("transport=%s source all=%.4f seen=%.4f unseen=%.4f" % (
+        args.transport, result["source_macro"], result["source_macro_seen"],
+        result["source_macro_unseen"]))
+    print("saved", args.out)
+
+
+if __name__ == "__main__":
+    main()
