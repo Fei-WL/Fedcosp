@@ -327,10 +327,13 @@ class ACPPClient(object):
                 kept = labels[keep]
                 sums.index_add_(0, kept, z[keep])
                 counts.index_add_(0, kept, torch.ones_like(kept, dtype=torch.float32))
-            parent = self.model.parent_proj(h)
-            plabels = sem.reshape(-1).long().to(self.device)
-            psum.index_add_(0, plabels, parent)
-            pcount.index_add_(0, plabels, torch.ones_like(plabels, dtype=torch.float32))
+                # Parent anchors must live in the SAME fine_proj space as the
+                # class prototypes; otherwise graph messages add vectors from two
+                # unrelated linear subspaces (audit B3).  Exclude the hidden
+                # fine class from the parent statistics too (G01).
+                plabels = sem.reshape(-1).long().to(self.device)[keep]
+                psum.index_add_(0, plabels, z[keep])
+                pcount.index_add_(0, plabels, torch.ones_like(plabels, dtype=torch.float32))
         means = {}
         for c in range(self.num_classes):
             if float(counts[c]) > 0:
@@ -466,7 +469,8 @@ class ACPPServer(object):
         target = self.clients[target_id]
         group = [self.clients[c] for c in sorted(self._groups()[target.group_id])]
         donors = [c for c in group
-                  if c.client_id != target_id and cls in self.stats[c.client_id][0]]
+                  if (not exclude_self or c.client_id != target_id)
+                  and cls in self.stats[c.client_id][0]]
         if not donors:
             return None
         tmeans = self.stats[target_id][0]
@@ -558,7 +562,12 @@ class ACPPServer(object):
             sim = F.normalize(class1, dim=1) @ F.normalize(class1, dim=1).t()
             sim.fill_diagonal_(-1e9)
             neigh = torch.softmax(sim / 0.1, dim=1) @ class1
-            class2 = F.normalize(class1 + 0.5 * neigh + 0.5 * parent[pidx], dim=1)
+            # Complete the alternating client -> class -> client message:
+            # client1 is computed above and must actually be used (G02).
+            client_msg = (vis.t() @ client1) / vis.sum(0, keepdim=True).t().clamp_min(1.0)
+            class2 = F.normalize(
+                class1 + 0.5 * neigh + 0.5 * parent[pidx] + 0.25 * client_msg,
+                dim=1)
             if self.graph_mode == "perclient":
                 tables = {}
                 for i, cid in enumerate(cids):
@@ -610,14 +619,13 @@ class ACPPServer(object):
         self.peer_protos = {}
         for cid in sorted(self.clients):
             c = self.clients[cid]
-            if self.graph_mode not in ("graph44", "perclient"):
-                peer = {}
-                for cls in range(c.num_classes):
-                    p = self._donor_proto(cid, cls, use_graph=self.graph_enabled,
-                                          exclude_self=True)
-                    if p is not None:
-                        peer[cls] = p.detach()
-                self.peer_protos[cid] = peer
+            peer = {}
+            for cls in range(c.num_classes):
+                p = self._donor_proto(cid, cls, use_graph=self.graph_enabled,
+                                      exclude_self=True)
+                if p is not None:
+                    peer[cls] = p.detach()
+            self.peer_protos[cid] = peer
         for cid in sorted(self.clients):
             c = self.clients[cid]
             means = self.stats[cid][0]
