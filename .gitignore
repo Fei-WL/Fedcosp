@@ -18,3 +18,7 @@ pretrained/
 .idea/
 .DS_Store
 outputs/speedtest/
+
+# 本地文档：不上传
+docs/
+*.md
