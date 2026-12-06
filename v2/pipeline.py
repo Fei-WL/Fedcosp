@@ -967,6 +967,10 @@ class Server(object):
                     vec = (mat * ws.unsqueeze(1)).sum(0) / ws.sum().clamp_min(1e-8)
                 else:  # fedtgp
                     vec = sum(w * p for p, w in pairs) / sum(w for _p, w in pairs)
+                # Normalize the current aggregate before EMA: old[c] is unit-norm,
+                # while the raw class mean has norm ~5-15; mixing them directly
+                # makes proto_momentum ineffective (B11).
+                vec = torch.nn.functional.normalize(vec.unsqueeze(0), dim=1).squeeze(0)
                 if c in old:
                     vec = self.proto_momentum * old[c] + (1.0 - self.proto_momentum) * vec
                 new[c] = torch.nn.functional.normalize(vec.unsqueeze(0), dim=1).squeeze(0)
