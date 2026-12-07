@@ -15,11 +15,18 @@ TAG=${SETTING#Setting1_}; TAG=${TAG%_clean}
 NAME=${TRANSPORT}_${TAG}_s${SEED}
 mkdir -p "$OUT/$NAME"
 
+# saved base is only defined for the donor transport; the old "saved + linear"
+# combination was invalid and is now rejected explicitly.
+if [ "$TRANSPORT" != "donor" ]; then
+  echo "saved runner only supports TRANSPORT=donor (got $TRANSPORT)" >&2
+  exit 2
+fi
+
 python -m scripts.analysis.stage2_adpr_transport \
   --config configs/v2/setting1_local.json --setting "$SETTING" \
-  --run-dir "outputs/v2/rebuild_20261204/fedsc_${TAG}_s${SEED}" \
+  --run-dir "outputs/v2/rebuild_20261205_fedsc_gbn/fedsc_gbn_${TAG}_s${SEED}" \
   --out "$OUT/$NAME/summary.json" --device "$GPU" \
-  --transport "$TRANSPORT" --epochs 150 \
+  --transport donor --base saved --analysis-seed 1234 --epochs 150 \
   > "$OUT/$NAME/run.log" 2>&1
 rc=$?
 [ $rc -ne 0 ] && echo "FAIL $NAME rc=$rc" >> "$OUT/failures.log"

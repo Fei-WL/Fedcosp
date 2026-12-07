@@ -17,9 +17,9 @@ mkdir -p "$OUT/$NAME"
 
 python -m scripts.analysis.stage2_adpr_transport \
   --config configs/v2/setting1_local.json --setting "$SETTING" \
-  --run-dir "outputs/v2/rebuild_20261204/fedsc_${TAG}_s${SEED}" \
+  --run-dir "outputs/v2/rebuild_20261205_fedsc_gbn/fedsc_gbn_${TAG}_s${SEED}" \
   --out "$OUT/$NAME/summary.json" --device "$GPU" \
-  --transport "$TRANSPORT" --epochs 150 \
+  --transport "$TRANSPORT" --base peer --analysis-seed 1234 --epochs 150 \
   > "$OUT/$NAME/run.log" 2>&1
 rc=$?
 [ $rc -ne 0 ] && echo "FAIL $NAME rc=$rc" >> "$OUT/failures.log"

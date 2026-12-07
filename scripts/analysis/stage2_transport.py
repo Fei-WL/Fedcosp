@@ -48,6 +48,28 @@ def source_of(cid):
     return "?"
 
 
+def split_episodes(eps, val_ratio=0.25):
+    """Deterministic source-stratified train/val split.
+
+    Guarantees every source with >=2 episodes contributes validation data;
+    avoids the old idx%3 split silently leaving sources out.
+    """
+    by_source = {}
+    for i, ep in enumerate(eps):
+        by_source.setdefault(ep.get("source", "?"), []).append(i)
+    val_idx = set()
+    for _src, idxs in by_source.items():
+        idxs = sorted(idxs, key=lambda i: (eps[i].get("target_cid", ""),
+                                           eps[i].get("cls", -1)))
+        if len(idxs) < 2:
+            continue
+        n_val = max(1, int(round(val_ratio * len(idxs))))
+        val_idx.update(idxs[-n_val:])
+    train = [ep for i, ep in enumerate(eps) if i not in val_idx]
+    val = [ep for i, ep in enumerate(eps) if i in val_idx]
+    return train, val
+
+
 def set_seed(seed):
     """Make analysis-side transport training/head calibration reproducible."""
     seed = int(seed)
@@ -63,6 +85,12 @@ def parent_means(feat, y, normal_index):
         if int(mask.sum()) > 0:
             out[p] = feat[mask].mean(0)
     return out
+
+
+def _unit_blocks(parts):
+    """Normalize each D-dimensional token block; zeros stay zero."""
+    return [torch.nn.functional.normalize(p.unsqueeze(0), dim=1).squeeze(0)
+            if p.norm() > 0 else p for p in parts]
 
 
 def parent_means_excluding(feat, y, normal_index, exclude=None):
@@ -109,9 +137,10 @@ def make_episode(target_cid, cls, data, parents, normal_index):
         pf = target_parent.get(1, torch.zeros_like(tmu[cls]))
         pdn = parents[p].get(0, torch.zeros_like(tmu[cls]))
         pdf = parents[p].get(1, torch.zeros_like(tmu[cls]))
-        tok = torch.cat([pd["mu"][cls], s_t, s_d, delta, pn, pf, pdn, pdf,
-                         torch.tensor([math.log1p(len(shared)), math.log1p(len(pd["seen"]))],
-                                      device=tmu.device)])
+        blocks = _unit_blocks([pd["mu"][cls], s_t, s_d, delta, pn, pf, pdn, pdf])
+        tok = torch.cat(blocks + [
+            torch.tensor([math.log1p(len(shared)), math.log1p(len(pd["seen"]))],
+                         device=tmu.device)])
         tokens.append(tok)
         donors.append(pd["mu"][cls])
         donor_shared.append(x_donor)
@@ -149,7 +178,7 @@ LinearTransport = LowRankTransport
 
 
 class SetTransport(nn.Module):
-    def __init__(self, in_dim, dim, hidden=128):
+    def __init__(self, in_dim, dim, hidden=32):
         super().__init__()
         self.enc = nn.Sequential(nn.Linear(in_dim, hidden), nn.ReLU(inplace=True),
                                  nn.Linear(hidden, hidden), nn.ReLU(inplace=True))
@@ -162,7 +191,7 @@ class SetTransport(nn.Module):
 
 
 class ELPGTransport(nn.Module):
-    def __init__(self, in_dim, dim, hidden=128):
+    def __init__(self, in_dim, dim, hidden=32):
         super().__init__()
         self.enc = nn.Sequential(nn.Linear(in_dim, hidden), nn.ReLU(inplace=True),
                                  nn.Linear(hidden, hidden), nn.ReLU(inplace=True))
@@ -250,33 +279,45 @@ def train_transport(kind, dim, train_eps, val_eps, device, epochs=200, lr=1e-3,
         raise ValueError(kind)
     model.to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
-    best, best_val = None, -2.0
-    # Source-balanced episode weights (HUST otherwise dominates).
-    from collections import Counter
+    best, best_val, best_src = None, -2.0, {}
+    # Strict source-balanced full-batch training: each source contributes
+    # equal total weight and exactly one optimizer step per epoch.
+    from collections import Counter, defaultdict
     src_counts = Counter(ep.get("source", "?") for ep in train_eps)
-    src_w = {s: 1.0 / max(1, n) for s, n in src_counts.items()}
+    n_src = max(1, len(src_counts))
+    src_w = {s: 1.0 / (n_src * max(1, n)) for s, n in src_counts.items()}
 
     def score(eps):
-        vals = []
+        by_src = defaultdict(list)
         with torch.no_grad():
             for ep in eps:
                 pred = F.normalize(ep["mean_donor"] + gamma * model(ep).to(device), dim=0)
-                vals.append(float((pred * ep["target"]).sum()))
-        return float(np.mean(vals))
+                by_src[ep.get("source", "?")].append(float((pred * ep["target"]).sum()))
+        if not by_src:
+            return 0.0, {}
+        per = {s: float(np.mean(v)) for s, v in by_src.items()}
+        return float(np.mean(list(per.values()))), per
 
     for _epoch in range(epochs):
-        random.shuffle(train_eps)
+        opt.zero_grad()
+        total = None
         for ep in train_eps:
             pred = F.normalize(ep["mean_donor"] + gamma * model(ep).to(device), dim=0)
             loss = 1.0 - (pred * ep["target"]).sum()
             loss = loss * src_w.get(ep.get("source", "?"), 1.0)
-            opt.zero_grad(); loss.backward(); opt.step()
-        v = score(val_eps)
+            total = loss if total is None else total + loss
+        if total is not None:
+            total.backward()
+            opt.step()
+        v, per_src = score(val_eps)
         if v > best_val:
             best_val = v
             best = {k: p.detach().clone() for k, p in model.state_dict().items()}
+            best_src = per_src
     if best:
         model.load_state_dict(best)
+    model._val_source_scores = best_src
+    model._param_count = sum(p.numel() for p in model.parameters())
     return model
 
 
@@ -346,14 +387,15 @@ def main():
         parents[cid] = parent_means(ftr, ytr, normal_index)
 
     # Build leave-one-class-out episodes from visible classes.
-    train_eps, val_eps = [], []
+    all_eps = []
     for cid in sorted(data):
-        classes = sorted(data[cid]["seen"])
-        for idx, cls in enumerate(classes):
+        classes = [c for c in sorted(data[cid]["seen"])
+                   if int(c) != int(normal_index)]
+        for cls in classes:
             ep = make_episode(cid, cls, data, parents, normal_index)
-            if ep is None:
-                continue
-            (val_eps if idx % 3 == 2 else train_eps).append(ep)
+            if ep is not None:
+                all_eps.append(ep)
+    train_eps, val_eps = split_episodes(all_eps)
     if not val_eps:
         val_eps = train_eps[-max(1, len(train_eps) // 5):]
 
@@ -445,9 +487,10 @@ def make_episode_missing(target_cid, cls, data, parents, normal_index, base=None
         pf = parents[target_cid].get(1, torch.zeros_like(s_t))
         pdn = parents[p].get(0, torch.zeros_like(s_t))
         pdf = parents[p].get(1, torch.zeros_like(s_t))
-        tok = torch.cat([pd["mu"][cls], s_t, s_d, delta, pn, pf, pdn, pdf,
-                         torch.tensor([math.log1p(len(shared)), math.log1p(len(pd["seen"]))],
-                                      device=s_t.device)])
+        blocks = _unit_blocks([pd["mu"][cls], s_t, s_d, delta, pn, pf, pdn, pdf])
+        tok = torch.cat(blocks + [
+            torch.tensor([math.log1p(len(shared)), math.log1p(len(pd["seen"]))],
+                         device=s_t.device)])
         tokens.append(tok); donors.append(pd["mu"][cls])
         donor_shared.append(x_donor); target_shared.append(y_target)
         donor_proto.append(pd["mu"][cls])

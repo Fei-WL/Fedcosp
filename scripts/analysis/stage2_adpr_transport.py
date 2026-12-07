@@ -42,7 +42,10 @@ def main():
                              "deepsets", "elpg", "neural", "mlp", "linear"])
     ap.add_argument("--transport-wd", type=float, default=1e-2)
     ap.add_argument("--transport-rank", type=int, default=16)
+    ap.add_argument("--transport-gamma", type=float, default=0.3)
     ap.add_argument("--analysis-seed", type=int, default=1234)
+    ap.add_argument("--head-seed", type=int, default=None)
+    ap.add_argument("--transport-seed", type=int, default=None)
     ap.add_argument("--base", default="peer", choices=["peer", "saved"])
     ap.add_argument("--epochs", type=int, default=150)
     ap.add_argument("--lr", type=float, default=1e-3)
@@ -53,7 +56,10 @@ def main():
         raise SystemExit("--base saved is only defined for donor; use donor_saved "
                          "explicitly, or run these transports with --base peer")
 
-    s2.set_seed(args.analysis_seed)
+    head_seed = args.analysis_seed if args.head_seed is None else args.head_seed
+    transport_seed = (args.analysis_seed if args.transport_seed is None
+                      else args.transport_seed)
+    s2.set_seed(head_seed)
     cfg = load_config(args.config)
     device = torch.device(args.device)
     hf.device = device
@@ -112,19 +118,35 @@ def main():
                          saved=saved_protos.get(tuple(names), {}))
         parents[cid] = s2.parent_means(ftr_d, ytr_d, normal_index)
 
-    train_eps, val_eps = [], []
+    all_eps = []
     for cid in sorted(data):
-        for idx, cls in enumerate(sorted(data[cid]["seen"])):
+        classes = [c for c in sorted(data[cid]["seen"]) if int(c) != int(normal_index)]
+        for cls in classes:
             ep = s2.make_episode(cid, cls, data, parents, normal_index)
             if ep is not None:
-                (val_eps if idx % 3 == 2 else train_eps).append(ep)
+                all_eps.append(ep)
+    train_eps, val_eps = s2.split_episodes(all_eps)
     if not val_eps:
         val_eps = train_eps[-max(1, len(train_eps) // 5):]
+    s2.set_seed(transport_seed)
     model = s2.train_transport(args.transport, data[cid]["mu"].shape[1],
                                train_eps, val_eps, device,
-                               epochs=args.epochs, lr=args.lr, gamma=0.3,
+                               epochs=args.epochs, lr=args.lr,
+                               gamma=args.transport_gamma,
                                weight_decay=args.transport_wd,
                                rank=args.transport_rank)
+
+    def recon(eps):
+        from collections import defaultdict
+        by = defaultdict(list)
+        for ep in eps:
+            pred = s2.transport_proto(args.transport, model, ep, args.transport_gamma)
+            by[ep.get("source", "?")].append(float((pred * ep["target"]).sum()))
+        per = {k: float(np.mean(v)) for k, v in by.items()}
+        return (float(np.mean(list(per.values()))) if per else float("nan")), per
+
+    recon_train, recon_train_src = recon(train_eps)
+    recon_val, recon_val_src = recon(val_eps)
 
     per_client = {}
     for cid in sorted(data):
@@ -204,9 +226,31 @@ def main():
         if cids:
             src[g] = {k: float(np.mean([per_client[c][k] for c in cids]))
                       for k in ("all", "seen", "unseen")}
+    transport_config = {
+        "rank": args.transport_rank,
+        "weight_decay": args.transport_wd,
+        "epochs": args.epochs,
+        "lr": args.lr,
+        "gamma": args.transport_gamma,
+        "train_episodes": len(train_eps),
+        "val_episodes": len(val_eps),
+        "param_count": int(getattr(model, "_param_count", 0)) if model is not None else 0,
+        "recon_train": recon_train,
+        "recon_val": recon_val,
+        "recon_train_source": recon_train_src,
+        "recon_val_source": recon_val_src,
+        "val_source_scores": getattr(model, "_val_source_scores", {}),
+        "head_seed": head_seed,
+        "transport_seed": transport_seed,
+        "train_source_counts": {s: sum(1 for e in train_eps if e.get("source") == s)
+                                for s in ["CWRU", "SEU", "SDUST", "HUST"]},
+        "val_source_counts": {s: sum(1 for e in val_eps if e.get("source") == s)
+                              for s in ["CWRU", "SEU", "SDUST", "HUST"]},
+    }
     result = {"setting": args.setting, "run_dir": args.run_dir,
               "transport": args.transport, "fpr": args.fpr,
               "analysis_seed": args.analysis_seed, "base": args.base,
+              "transport_config": transport_config,
               "per_client": per_client, "source": src,
               "source_macro": float(np.mean([v["all"] for v in src.values()])),
               "source_macro_seen": float(np.mean([v["seen"] for v in src.values()])),
