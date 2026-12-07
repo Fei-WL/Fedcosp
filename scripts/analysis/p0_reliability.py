@@ -93,6 +93,48 @@ def load_client_data(cfg, setting, checkpoint_dir, device):
     return loaders, data, parents, device
 
 
+def aggregate_client_records(records):
+    """One record per (mask, seed, client); diagnostics aggregated to mean/min."""
+    groups = {}
+    for r in records:
+        key = (r["mask"], r["seed"], r["client"], r["source"])
+        groups.setdefault(key, []).append(r)
+    out = []
+    features = ["donor_count", "shared_mean", "shared_min", "eff_rank",
+                "loo_err", "r_minus_i", "transport_var"]
+    for (mask, seed, client, source), rows in sorted(groups.items()):
+        rec = {"mask": mask, "seed": seed, "client": client, "source": source,
+               "n_missing_classes": len(rows),
+               "delta_unseen": float(np.mean([r["delta_unseen"] for r in rows]))}
+        for k in features:
+            vals = [r[k] for r in rows if np.isfinite(r[k])]
+            rec[k] = float(np.mean(vals)) if vals else float("nan")
+        out.append(rec)
+    return out
+
+
+def cluster_bootstrap(rows, key, cluster_key, n_boot=1000, seed=1234):
+    """Descriptive cluster bootstrap of Spearman rho (no p-value)."""
+    rng = np.random.default_rng(seed)
+    clusters = sorted(set(r[cluster_key] for r in rows))
+    if len(clusters) < 3:
+        return None
+    by = {c: [r for r in rows if r[cluster_key] == c] for c in clusters}
+    vals = []
+    for _ in range(n_boot):
+        chosen = rng.choice(clusters, size=len(clusters), replace=True)
+        sample = [r for c in chosen for r in by[c]]
+        if len(sample) < 3:
+            continue
+        rho = spearmanr([r[key] for r in sample],
+                        [r["delta_unseen"] for r in sample]).statistic
+        if np.isfinite(rho):
+            vals.append(float(rho))
+    if not vals:
+        return None
+    return [float(np.percentile(vals, 2.5)), float(np.percentile(vals, 97.5))]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
@@ -155,25 +197,33 @@ def main():
                             ep["donor_proto"], ep["donor_shared"], ep["target_shared"]),
                         "delta_unseen": delta,
                     })
-    # correlations
-    def corr(key, subset=None):
-        vals = [r for r in records if np.isfinite(r[key])]
-        if subset:
-            vals = [r for r in vals if r["source"] == subset]
+    client_records = aggregate_client_records(records)
+
+    def corr(key):
+        vals = [r for r in client_records if np.isfinite(r[key])]
         if len(vals) < 3:
             return None
-        rho, p = spearmanr([r[key] for r in vals], [r["delta_unseen"] for r in vals])
-        return {"n": len(vals), "spearman": float(rho), "p": float(p)}
+        rho = spearmanr([r[key] for r in vals],
+                        [r["delta_unseen"] for r in vals]).statistic
+        return {
+            "n": len(vals),
+            "spearman": float(rho),
+            "bootstrap_seed": cluster_bootstrap(vals, key, "seed"),
+            "bootstrap_client": cluster_bootstrap(vals, key, "client"),
+        }
+
     summary = {
-        "n_records": len(records),
+        "n_class_records": len(records),
+        "n_client_records": len(client_records),
+        "note": "client-level aggregation; bootstrap is descriptive, no ordinary Spearman p-value",
         "correlations": {k: corr(k) for k in
                          ["donor_count", "shared_mean", "shared_min", "eff_rank",
                           "loo_err", "r_minus_i", "transport_var"]},
         "per_source_delta": {},
-        "records": records,
+        "records": client_records,
     }
     for src in ["CWRU", "SEU", "SDUST", "HUST"]:
-        vals = [r["delta_unseen"] for r in records if r["source"] == src]
+        vals = [r["delta_unseen"] for r in client_records if r["source"] == src]
         if vals:
             summary["per_source_delta"][src] = {
                 "mean": float(np.mean(vals)), "n": len(vals)}
@@ -181,8 +231,10 @@ def main():
     json.dump(summary, open(args.out, "w", encoding="utf-8"),
               ensure_ascii=False, indent=2)
     print(json.dumps({k: summary[k] for k in
-                      ["n_records", "correlations", "per_source_delta"]},
+                      ["n_class_records", "n_client_records",
+                       "correlations", "per_source_delta"]},
                      ensure_ascii=False, indent=2))
+
 
 
 if __name__ == "__main__":
