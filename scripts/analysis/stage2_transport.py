@@ -322,6 +322,8 @@ def reliability_weight(ep, mode="none", source=None, min_donors=2, min_shared=2)
     src = source or ep.get("source", "?")
     if diag["donor_count"] < min_donors or diag["shared_min"] < min_shared:
         return 0.0
+    if mode == "hard":
+        return 1.0
     if mode == "seu_fallback" and src == "SEU":
         return 0.0
     if mode == "heuristic":

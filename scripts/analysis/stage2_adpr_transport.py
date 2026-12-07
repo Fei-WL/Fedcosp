@@ -44,7 +44,7 @@ def main():
     ap.add_argument("--transport-rank", type=int, default=16)
     ap.add_argument("--transport-gamma", type=float, default=0.3)
     ap.add_argument("--reliability-gate", default="none",
-                    choices=["none", "seu_fallback", "heuristic"])
+                    choices=["none", "hard", "seu_fallback", "heuristic"])
     ap.add_argument("--gate-min-donors", type=int, default=2)
     ap.add_argument("--gate-min-shared", type=int, default=2)
     ap.add_argument("--analysis-seed", type=int, default=1234)

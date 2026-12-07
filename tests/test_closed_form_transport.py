@@ -74,3 +74,14 @@ def test_gate_opens_for_multi_donor_multi_shared():
     ep = _gate_episode()
     assert reliability_weight(ep, "seu_fallback") == 1.0
     assert 0.0 < reliability_weight(ep, "heuristic") <= 1.0
+
+def test_hard_gate_is_structural_not_source_specific():
+    from scripts.analysis.stage2_transport import reliability_weight
+    ep = _gate_episode()
+    assert reliability_weight(ep, "hard") == 1.0
+    ep1 = _gate_episode()
+    ep1["source"] = "SEU"
+    ep1["donor_shared"] = ep1["donor_shared"][:1]
+    ep1["target_shared"] = ep1["target_shared"][:1]
+    ep1["donor_proto"] = ep1["donor_proto"][:1]
+    assert reliability_weight(ep1, "hard") == 0.0

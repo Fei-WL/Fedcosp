@@ -8,7 +8,7 @@ import time
 ROOT = os.getcwd()
 OUT = os.path.join(ROOT, "outputs/v2/reliability_gate_20261207")
 HELPER = os.path.join(ROOT, "scripts/v2/run_one_reliability_gate.sh")
-GATES = ["none", "seu_fallback", "heuristic"]
+GATES = ["none", "hard", "seu_fallback", "heuristic"]
 SETTINGS = [("Setting1_M_clean", "M"),
             ("Setting1_M_dev_clean", "M_dev"),
             ("Setting1_M3_clean", "M3")]
