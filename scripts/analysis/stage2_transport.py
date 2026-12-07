@@ -41,6 +41,13 @@ GROUPS = {"CWRU": ["Client1", "Client2", "Client3", "Client4"],
           "HUST": ["Client10", "Client11", "Client12", "Client13", "Client14"]}
 
 
+def source_of(cid):
+    for g, cids in GROUPS.items():
+        if cid in cids:
+            return g
+    return "?"
+
+
 def set_seed(seed):
     """Make analysis-side transport training/head calibration reproducible."""
     seed = int(seed)
@@ -116,20 +123,29 @@ def make_episode(target_cid, cls, data, parents, normal_index):
     target = F.normalize(tmu[cls].unsqueeze(0), dim=1).squeeze(0)
     return {"tokens": torch.stack(tokens, 0), "mean_donor": mean_donor,
             "target": target, "target_cid": target_cid, "cls": int(cls),
+            "source": source_of(target_cid),
             "donor_shared": donor_shared, "target_shared": target_shared,
             "donor_proto": donors_proto}
 
 
-class LinearTransport(nn.Module):
-    def __init__(self, in_dim, dim):
+class LowRankTransport(nn.Module):
+    """Bottlenecked residual transport (small enough for tens of episodes)."""
+    def __init__(self, in_dim, dim, rank=16):
         super().__init__()
-        self.net = nn.Sequential(nn.Linear(in_dim, dim), nn.ReLU(inplace=True),
-                                 nn.Linear(dim, dim))
+        self.rank = int(rank)
+        self.net = nn.Sequential(
+            nn.Linear(in_dim, self.rank),
+            nn.ReLU(inplace=True),
+            nn.Linear(self.rank, dim),
+        )
         nn.init.zeros_(self.net[-1].weight); nn.init.zeros_(self.net[-1].bias)
 
     def forward(self, ep):
-        # tokens already include the two scalar features; keep the full vector
         return self.net(ep["tokens"].mean(0))
+
+
+# Legacy name kept for old callers; no longer a 148k MLP.
+LinearTransport = LowRankTransport
 
 
 class SetTransport(nn.Module):
@@ -218,13 +234,14 @@ def _procrustes_transport(ep, alpha=1.0):
     return F.normalize(torch.stack(preds).mean(0), dim=0)
 
 
-def train_transport(kind, dim, train_eps, val_eps, device, epochs=200, lr=1e-3, gamma=0.3):
+def train_transport(kind, dim, train_eps, val_eps, device, epochs=200, lr=1e-3,
+                    gamma=0.3, weight_decay=1e-2, rank=16):
     if kind in ("donor", "mean", "ridge", "procrustes"):
         return None
     in_dim = train_eps[0]["tokens"].shape[1]
-    if kind in ("linear", "mlp"):
-        # Legacy high-capacity control; use mean/ridge/procrustes for P1.
-        model = LinearTransport(in_dim, dim)
+    if kind in ("linear", "mlp", "neural"):
+        # Low-rank residual transport; source-balanced and weight-decayed.
+        model = LowRankTransport(in_dim, dim, rank=rank)
     elif kind == "deepsets":
         model = SetTransport(in_dim, dim)
     elif kind == "elpg":
@@ -232,8 +249,12 @@ def train_transport(kind, dim, train_eps, val_eps, device, epochs=200, lr=1e-3, 
     else:
         raise ValueError(kind)
     model.to(device)
-    opt = torch.optim.Adam(model.parameters(), lr=lr)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     best, best_val = None, -2.0
+    # Source-balanced episode weights (HUST otherwise dominates).
+    from collections import Counter
+    src_counts = Counter(ep.get("source", "?") for ep in train_eps)
+    src_w = {s: 1.0 / max(1, n) for s, n in src_counts.items()}
 
     def score(eps):
         vals = []
@@ -248,6 +269,7 @@ def train_transport(kind, dim, train_eps, val_eps, device, epochs=200, lr=1e-3, 
         for ep in train_eps:
             pred = F.normalize(ep["mean_donor"] + gamma * model(ep).to(device), dim=0)
             loss = 1.0 - (pred * ep["target"]).sum()
+            loss = loss * src_w.get(ep.get("source", "?"), 1.0)
             opt.zero_grad(); loss.backward(); opt.step()
         v = score(val_eps)
         if v > best_val:
@@ -282,7 +304,10 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--transport", default="mean",
-                    choices=["donor", "mean", "ridge", "procrustes", "deepsets", "elpg", "mlp", "linear"])
+                    choices=["donor", "mean", "ridge", "procrustes", "deepsets",
+                             "elpg", "neural", "mlp", "linear"])
+    ap.add_argument("--transport-wd", type=float, default=1e-2)
+    ap.add_argument("--transport-rank", type=int, default=16)
     ap.add_argument("--analysis-seed", type=int, default=1234)
     ap.add_argument("--epochs", type=int, default=200)
     ap.add_argument("--lr", type=float, default=1e-3)
@@ -334,7 +359,8 @@ def main():
 
     model = train_transport(args.transport, data[cid]["mu"].shape[1], train_eps,
                             val_eps, device, epochs=args.epochs, lr=args.lr,
-                            gamma=args.gamma)
+                            gamma=args.gamma, weight_decay=args.transport_wd,
+                            rank=args.transport_rank)
     # Reconstruction metrics
     def recon(eps):
         vals = []
@@ -433,6 +459,7 @@ def make_episode_missing(target_cid, cls, data, parents, normal_index, base=None
     return {"tokens": torch.stack(tokens, 0),
             "mean_donor": mean_donor,
             "target": None, "target_cid": target_cid, "cls": int(cls),
+            "source": source_of(target_cid),
             "donor_shared": donor_shared, "target_shared": target_shared,
             "donor_proto": donor_proto}
 

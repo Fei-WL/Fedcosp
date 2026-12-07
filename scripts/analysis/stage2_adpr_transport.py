@@ -39,7 +39,9 @@ def main():
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--transport", default="mean",
                     choices=["donor", "mean", "ridge", "procrustes",
-                             "deepsets", "elpg", "mlp", "linear"])
+                             "deepsets", "elpg", "neural", "mlp", "linear"])
+    ap.add_argument("--transport-wd", type=float, default=1e-2)
+    ap.add_argument("--transport-rank", type=int, default=16)
     ap.add_argument("--analysis-seed", type=int, default=1234)
     ap.add_argument("--base", default="peer", choices=["peer", "saved"])
     ap.add_argument("--epochs", type=int, default=150)
@@ -47,7 +49,7 @@ def main():
     ap.add_argument("--fpr", type=float, default=0.95)
     ap.add_argument("--cal-epochs", type=int, default=10)
     args = ap.parse_args()
-    if args.base == "saved" and args.transport in ("mean", "ridge", "procrustes"):
+    if args.base == "saved" and args.transport != "donor":
         raise SystemExit("--base saved is only defined for donor; use donor_saved "
                          "explicitly, or run these transports with --base peer")
 
@@ -120,7 +122,9 @@ def main():
         val_eps = train_eps[-max(1, len(train_eps) // 5):]
     model = s2.train_transport(args.transport, data[cid]["mu"].shape[1],
                                train_eps, val_eps, device,
-                               epochs=args.epochs, lr=args.lr, gamma=0.3)
+                               epochs=args.epochs, lr=args.lr, gamma=0.3,
+                               weight_decay=args.transport_wd,
+                               rank=args.transport_rank)
 
     per_client = {}
     for cid in sorted(data):
