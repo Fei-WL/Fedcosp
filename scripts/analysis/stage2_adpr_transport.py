@@ -39,7 +39,7 @@ def main():
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--transport", default="mean",
                     choices=["donor", "mean", "ridge", "procrustes",
-                             "deepsets", "elpg"])
+                             "deepsets", "elpg", "mlp", "linear"])
     ap.add_argument("--analysis-seed", type=int, default=1234)
     ap.add_argument("--base", default="peer", choices=["peer", "saved"])
     ap.add_argument("--epochs", type=int, default=150)
@@ -47,6 +47,9 @@ def main():
     ap.add_argument("--fpr", type=float, default=0.95)
     ap.add_argument("--cal-epochs", type=int, default=10)
     args = ap.parse_args()
+    if args.base == "saved" and args.transport in ("mean", "ridge", "procrustes"):
+        raise SystemExit("--base saved is only defined for donor; use donor_saved "
+                         "explicitly, or run these transports with --base peer")
 
     s2.set_seed(args.analysis_seed)
     cfg = load_config(args.config)
@@ -127,16 +130,28 @@ def main():
         unseen = [c for c in range(K) if c not in set(seen)]
         # prototypes: seen local; unseen transported prior
         protos = d["mu"].clone()
+        transport_diag = []
         for c in unseen:
             saved = d.get("saved", {})
-            if args.transport == "donor" and c in saved:
+            if (args.transport == "donor" and args.base == "saved" and c in saved):
                 protos[c] = F.normalize(saved[c].to(device).unsqueeze(0), dim=1).squeeze(0)
                 continue
             base = saved[c] if (args.base == "saved" and c in saved) else None
             ep = s2.make_episode_missing(cid, c, data, parents, normal_index, base=base)
             if ep is not None:
+                n_shared = [int(x.shape[0]) for x in ep["donor_shared"]]
+                ridge_ok = any(n >= 2 for n in n_shared)
+                fallback = (args.transport in ("ridge", "procrustes") and not ridge_ok)
+                transport_diag.append({
+                    "class": int(c), "donors": len(n_shared),
+                    "min_shared": min(n_shared) if n_shared else 0,
+                    "max_shared": max(n_shared) if n_shared else 0,
+                    "fallback_mean": bool(fallback),
+                })
                 protos[c] = s2.transport_proto(args.transport, model, ep, gamma=0.3)
             else:
+                transport_diag.append({"class": int(c), "donors": 0,
+                                       "fallback": "no_donor"})
                 # Never leave a missing prototype as a zero vector.
                 if c in saved:
                     protos[c] = F.normalize(saved[c].to(device).unsqueeze(0), dim=1).squeeze(0)
@@ -176,6 +191,7 @@ def main():
             "unseen": macro(y, pred, unseen) if unseen else None,
             "route": int(((s_un_te - s_seen_te) > thr).sum()) if donor_mat is not None and unseen else 0,
             "n": int(len(y)),
+            "transport_diag": transport_diag,
         }
 
     src = {}

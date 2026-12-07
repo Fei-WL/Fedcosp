@@ -163,28 +163,33 @@ class ELPGTransport(nn.Module):
 
 
 def _mean_transport(ep):
-    deltas = [(y.mean(0) - x.mean(0)) for x, y in
-              zip(ep["donor_shared"], ep["target_shared"])]
-    if not deltas:
+    """Translate each raw donor prototype, then average and normalize.
+
+    mean_donor is unit-norm while raw shared-class deltas have norm 5-15, so
+    mixing them directly lets the delta dominate.  Work in donor raw space.
+    """
+    preds = [p + (y.mean(0) - x.mean(0))
+             for x, y, p in zip(ep["donor_shared"], ep["target_shared"],
+                                ep["donor_proto"])]
+    if not preds:
         return ep["mean_donor"]
-    return F.normalize(ep["mean_donor"] + torch.stack(deltas).mean(0),
-                       dim=0)
+    return F.normalize(torch.stack(preds).mean(0), dim=0)
 
 
-def _ridge_transport(ep, lam=1e-2):
+def _ridge_transport(ep, lam=1.0):
+    """Residual ridge: learn DeltaW = W - I, never erase orthogonal unseen dirs."""
     preds = []
     for x, y, p in zip(ep["donor_shared"], ep["target_shared"],
                        ep["donor_proto"]):
         if x.shape[0] < 2:
             continue
         xa = torch.cat([x, torch.ones(x.shape[0], 1, device=x.device)], 1)
-        # W: [D+1, D], solve (X^T X + lam I) W = X^T Y
         xtx = xa.t() @ xa + lam * torch.eye(xa.shape[1], device=x.device)
-        xty = xa.t() @ y
+        xty = xa.t() @ (y - x)
         try:
-            w = torch.linalg.solve(xtx, xty)
+            dw = torch.linalg.solve(xtx, xty)
             pa = torch.cat([p, torch.ones(1, device=p.device)], 0)
-            preds.append(pa @ w)
+            preds.append(p + pa @ dw)
         except Exception:
             continue
     if not preds:
@@ -192,7 +197,8 @@ def _ridge_transport(ep, lam=1e-2):
     return F.normalize(torch.stack(preds).mean(0), dim=0)
 
 
-def _procrustes_transport(ep):
+def _procrustes_transport(ep, alpha=1.0):
+    """Regularized Procrustes: identity on the orthogonal complement."""
     preds = []
     for x, y, p in zip(ep["donor_shared"], ep["target_shared"],
                        ep["donor_proto"]):
@@ -201,7 +207,8 @@ def _procrustes_transport(ep):
         xm, ym = x.mean(0, keepdim=True), y.mean(0, keepdim=True)
         xc, yc = x - xm, y - ym
         try:
-            u, _s, vh = torch.linalg.svd(xc.t() @ yc, full_matrices=False)
+            cov = xc.t() @ yc + alpha * torch.eye(xc.shape[1], device=xc.device)
+            u, _s, vh = torch.linalg.svd(cov, full_matrices=False)
             r = u @ vh
             preds.append((p - xm.squeeze(0)) @ r + ym.squeeze(0))
         except Exception:
@@ -215,7 +222,8 @@ def train_transport(kind, dim, train_eps, val_eps, device, epochs=200, lr=1e-3, 
     if kind in ("donor", "mean", "ridge", "procrustes"):
         return None
     in_dim = train_eps[0]["tokens"].shape[1]
-    if kind == "linear":
+    if kind in ("linear", "mlp"):
+        # Legacy high-capacity control; use mean/ridge/procrustes for P1.
         model = LinearTransport(in_dim, dim)
     elif kind == "deepsets":
         model = SetTransport(in_dim, dim)
@@ -274,7 +282,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--transport", default="mean",
-                    choices=["donor", "mean", "ridge", "procrustes", "deepsets", "elpg"])
+                    choices=["donor", "mean", "ridge", "procrustes", "deepsets", "elpg", "mlp", "linear"])
     ap.add_argument("--analysis-seed", type=int, default=1234)
     ap.add_argument("--epochs", type=int, default=200)
     ap.add_argument("--lr", type=float, default=1e-3)
