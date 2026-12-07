@@ -37,14 +37,18 @@ def main():
     ap.add_argument("--run-dir", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--device", default="cuda:0")
-    ap.add_argument("--transport", default="elpg",
-                    choices=["donor", "linear", "deepsets", "elpg"])
+    ap.add_argument("--transport", default="mean",
+                    choices=["donor", "mean", "ridge", "procrustes",
+                             "deepsets", "elpg"])
+    ap.add_argument("--analysis-seed", type=int, default=1234)
+    ap.add_argument("--base", default="peer", choices=["peer", "saved"])
     ap.add_argument("--epochs", type=int, default=150)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--fpr", type=float, default=0.95)
     ap.add_argument("--cal-epochs", type=int, default=10)
     args = ap.parse_args()
 
+    s2.set_seed(args.analysis_seed)
     cfg = load_config(args.config)
     device = torch.device(args.device)
     hf.device = device
@@ -128,11 +132,18 @@ def main():
             if args.transport == "donor" and c in saved:
                 protos[c] = F.normalize(saved[c].to(device).unsqueeze(0), dim=1).squeeze(0)
                 continue
-            saved = d.get("saved", {})
-            base = saved[c] if c in saved else None
+            base = saved[c] if (args.base == "saved" and c in saved) else None
             ep = s2.make_episode_missing(cid, c, data, parents, normal_index, base=base)
             if ep is not None:
                 protos[c] = s2.transport_proto(args.transport, model, ep, gamma=0.3)
+            else:
+                # Never leave a missing prototype as a zero vector.
+                if c in saved:
+                    protos[c] = F.normalize(saved[c].to(device).unsqueeze(0), dim=1).squeeze(0)
+                else:
+                    fault = [protos[s] for s in seen if s != normal_index]
+                    protos[c] = F.normalize(torch.stack(fault).mean(0).unsqueeze(0),
+                                             dim=1).squeeze(0)
         seen_mat = F.normalize(torch.stack([protos[c] for c in seen]), dim=1).to(device)
         donor_mat = (F.normalize(torch.stack([protos[c] for c in unseen]), dim=1).to(device)
                      if unseen else None)
@@ -175,6 +186,7 @@ def main():
                       for k in ("all", "seen", "unseen")}
     result = {"setting": args.setting, "run_dir": args.run_dir,
               "transport": args.transport, "fpr": args.fpr,
+              "analysis_seed": args.analysis_seed, "base": args.base,
               "per_client": per_client, "source": src,
               "source_macro": float(np.mean([v["all"] for v in src.values()])),
               "source_macro_seen": float(np.mean([v["seen"] for v in src.values()])),

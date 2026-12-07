@@ -16,6 +16,7 @@ Variants:
 """
 import argparse
 import json
+import math
 import os
 import random
 import sys
@@ -40,6 +41,15 @@ GROUPS = {"CWRU": ["Client1", "Client2", "Client3", "Client4"],
           "HUST": ["Client10", "Client11", "Client12", "Client13", "Client14"]}
 
 
+def set_seed(seed):
+    """Make analysis-side transport training/head calibration reproducible."""
+    seed = int(seed)
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+
 def parent_means(feat, y, normal_index):
     out = {}
     for p, mask in ((0, y == normal_index), (1, y != normal_index)):
@@ -48,12 +58,34 @@ def parent_means(feat, y, normal_index):
     return out
 
 
+def parent_means_excluding(feat, y, normal_index, exclude=None):
+    """Parent anchors computed without the pseudo-hidden fine class."""
+    keep = torch.ones_like(y, dtype=torch.bool)
+    if exclude is not None:
+        keep &= (y != int(exclude))
+    out = {}
+    for p, pmask in ((0, y == normal_index), (1, y != normal_index)):
+        mask = pmask & keep
+        if int(mask.sum()) > 0:
+            out[p] = feat[mask].mean(0)
+    return out
+
+
 def make_episode(target_cid, cls, data, parents, normal_index):
+    """Visible-class pseudo-missing episode.
+
+    The pseudo-hidden fine class is excluded from the target parent anchors as
+    well, so the transport input cannot see the class it must predict.
+    """
+    if int(cls) == int(normal_index):
+        return None
     d = data[target_cid]
     peers = [p for p in data if p != target_cid and data[p]["names"] == d["names"]]
-    tmu = data[target_cid]["mu"]
-    tset = set(data[target_cid]["seen"])
+    tmu = d["mu"]
+    tset = set(d["seen"])
+    target_parent = parent_means_excluding(d["ftr"], d["ytr"], normal_index, cls)
     donors, tokens = [], []
+    donor_shared, target_shared, donors_proto = [], [], []
     for p in peers:
         pd = data[p]
         if cls not in pd["seen"]:
@@ -61,25 +93,31 @@ def make_episode(target_cid, cls, data, parents, normal_index):
         shared = sorted((tset & set(pd["seen"])) - {cls})
         if not shared:
             continue
-        s_t = torch.stack([tmu[s] for s in shared]).mean(0)
-        s_d = torch.stack([pd["mu"][s] for s in shared]).mean(0)
+        x_donor = torch.stack([pd["mu"][s] for s in shared]).to(tmu.device)
+        y_target = torch.stack([tmu[s] for s in shared]).to(tmu.device)
+        s_t = y_target.mean(0)
+        s_d = x_donor.mean(0)
         delta = s_t - s_d
-        pn = parents[target_cid].get(0, torch.zeros_like(tmu[cls]))
-        pf = parents[target_cid].get(1, torch.zeros_like(tmu[cls]))
+        pn = target_parent.get(0, torch.zeros_like(tmu[cls]))
+        pf = target_parent.get(1, torch.zeros_like(tmu[cls]))
         pdn = parents[p].get(0, torch.zeros_like(tmu[cls]))
         pdf = parents[p].get(1, torch.zeros_like(tmu[cls]))
         tok = torch.cat([pd["mu"][cls], s_t, s_d, delta, pn, pf, pdn, pdf,
-                         torch.tensor([float(len(shared)), float(len(pd["seen"]))],
+                         torch.tensor([math.log1p(len(shared)), math.log1p(len(pd["seen"]))],
                                       device=tmu.device)])
         tokens.append(tok)
         donors.append(pd["mu"][cls])
+        donor_shared.append(x_donor)
+        target_shared.append(y_target)
+        donors_proto.append(pd["mu"][cls])
     if not donors:
         return None
-    tokens = torch.stack(tokens, 0)
     mean_donor = F.normalize(torch.stack(donors).mean(0).unsqueeze(0), dim=1).squeeze(0)
-    target = F.normalize(data[target_cid]["mu"][cls].unsqueeze(0), dim=1).squeeze(0)
-    return {"tokens": tokens, "mean_donor": mean_donor, "target": target,
-            "target_cid": target_cid, "cls": cls}
+    target = F.normalize(tmu[cls].unsqueeze(0), dim=1).squeeze(0)
+    return {"tokens": torch.stack(tokens, 0), "mean_donor": mean_donor,
+            "target": target, "target_cid": target_cid, "cls": int(cls),
+            "donor_shared": donor_shared, "target_shared": target_shared,
+            "donor_proto": donors_proto}
 
 
 class LinearTransport(nn.Module):
@@ -124,8 +162,57 @@ class ELPGTransport(nn.Module):
         return self.out(torch.cat([pooled, ep["mean_donor"]], 0))
 
 
+def _mean_transport(ep):
+    deltas = [(y.mean(0) - x.mean(0)) for x, y in
+              zip(ep["donor_shared"], ep["target_shared"])]
+    if not deltas:
+        return ep["mean_donor"]
+    return F.normalize(ep["mean_donor"] + torch.stack(deltas).mean(0),
+                       dim=0)
+
+
+def _ridge_transport(ep, lam=1e-2):
+    preds = []
+    for x, y, p in zip(ep["donor_shared"], ep["target_shared"],
+                       ep["donor_proto"]):
+        if x.shape[0] < 2:
+            continue
+        xa = torch.cat([x, torch.ones(x.shape[0], 1, device=x.device)], 1)
+        # W: [D+1, D], solve (X^T X + lam I) W = X^T Y
+        xtx = xa.t() @ xa + lam * torch.eye(xa.shape[1], device=x.device)
+        xty = xa.t() @ y
+        try:
+            w = torch.linalg.solve(xtx, xty)
+            pa = torch.cat([p, torch.ones(1, device=p.device)], 0)
+            preds.append(pa @ w)
+        except Exception:
+            continue
+    if not preds:
+        return _mean_transport(ep)
+    return F.normalize(torch.stack(preds).mean(0), dim=0)
+
+
+def _procrustes_transport(ep):
+    preds = []
+    for x, y, p in zip(ep["donor_shared"], ep["target_shared"],
+                       ep["donor_proto"]):
+        if x.shape[0] < 2:
+            continue
+        xm, ym = x.mean(0, keepdim=True), y.mean(0, keepdim=True)
+        xc, yc = x - xm, y - ym
+        try:
+            u, _s, vh = torch.linalg.svd(xc.t() @ yc, full_matrices=False)
+            r = u @ vh
+            preds.append((p - xm.squeeze(0)) @ r + ym.squeeze(0))
+        except Exception:
+            continue
+    if not preds:
+        return _mean_transport(ep)
+    return F.normalize(torch.stack(preds).mean(0), dim=0)
+
+
 def train_transport(kind, dim, train_eps, val_eps, device, epochs=200, lr=1e-3, gamma=0.3):
-    if kind == "donor":
+    if kind in ("donor", "mean", "ridge", "procrustes"):
         return None
     in_dim = train_eps[0]["tokens"].shape[1]
     if kind == "linear":
@@ -165,9 +252,18 @@ def train_transport(kind, dim, train_eps, val_eps, device, epochs=200, lr=1e-3, 
 
 @torch.no_grad()
 def transport_proto(kind, model, ep, gamma=0.3):
-    if kind == "donor" or model is None:
+    if kind == "donor":
         return ep["mean_donor"]
-    return F.normalize(ep["mean_donor"] + gamma * model(ep).to(ep["mean_donor"].device), dim=0)
+    if kind == "mean":
+        return _mean_transport(ep)
+    if kind == "ridge":
+        return _ridge_transport(ep)
+    if kind == "procrustes":
+        return _procrustes_transport(ep)
+    if model is None:
+        return ep["mean_donor"]
+    return F.normalize(ep["mean_donor"] +
+                       gamma * model(ep).to(ep["mean_donor"].device), dim=0)
 
 
 def main():
@@ -177,8 +273,9 @@ def main():
     ap.add_argument("--run-dir", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--device", default="cuda:0")
-    ap.add_argument("--transport", default="deepsets",
-                    choices=["donor", "linear", "deepsets", "elpg"])
+    ap.add_argument("--transport", default="mean",
+                    choices=["donor", "mean", "ridge", "procrustes", "deepsets", "elpg"])
+    ap.add_argument("--analysis-seed", type=int, default=1234)
     ap.add_argument("--epochs", type=int, default=200)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--gamma", type=float, default=0.3)
@@ -188,6 +285,7 @@ def main():
     ap.add_argument("--virtual-weight", type=float, default=1.0)
     args = ap.parse_args()
 
+    set_seed(args.analysis_seed)
     cfg = load_config(args.config)
     device = torch.device(args.device)
     loaders, client_models, device, _ = build_experiment(cfg, setting=args.setting,
@@ -289,11 +387,14 @@ def main():
 
 
 def make_episode_missing(target_cid, cls, data, parents, normal_index, base=None):
-    """Episode for a locally missing class: no target prototype, only donors."""
+    """Episode for a locally missing class: never a Normal class."""
+    if int(cls) == int(normal_index):
+        return None
     d = data[target_cid]
     peers = [p for p in data if p != target_cid and data[p]["names"] == d["names"]]
     tset = set(d["seen"])
     donors, tokens = [], []
+    donor_shared, target_shared, donor_proto = [], [], []
     for p in peers:
         pd = data[p]
         if cls not in pd["seen"]:
@@ -301,17 +402,21 @@ def make_episode_missing(target_cid, cls, data, parents, normal_index, base=None
         shared = sorted(tset & set(pd["seen"]))
         if not shared:
             continue
-        s_t = torch.stack([d["mu"][s] for s in shared]).mean(0)
-        s_d = torch.stack([pd["mu"][s] for s in shared]).mean(0)
+        x_donor = torch.stack([pd["mu"][s] for s in shared]).to(d["mu"].device)
+        y_target = torch.stack([d["mu"][s] for s in shared]).to(d["mu"].device)
+        s_t = y_target.mean(0)
+        s_d = x_donor.mean(0)
         delta = s_t - s_d
         pn = parents[target_cid].get(0, torch.zeros_like(s_t))
         pf = parents[target_cid].get(1, torch.zeros_like(s_t))
         pdn = parents[p].get(0, torch.zeros_like(s_t))
         pdf = parents[p].get(1, torch.zeros_like(s_t))
         tok = torch.cat([pd["mu"][cls], s_t, s_d, delta, pn, pf, pdn, pdf,
-                         torch.tensor([float(len(shared)), float(len(pd["seen"]))],
+                         torch.tensor([math.log1p(len(shared)), math.log1p(len(pd["seen"]))],
                                       device=s_t.device)])
         tokens.append(tok); donors.append(pd["mu"][cls])
+        donor_shared.append(x_donor); target_shared.append(y_target)
+        donor_proto.append(pd["mu"][cls])
     if not donors:
         return None
     mean_donor = F.normalize(torch.stack(donors).mean(0).unsqueeze(0), dim=1).squeeze(0)
@@ -319,7 +424,9 @@ def make_episode_missing(target_cid, cls, data, parents, normal_index, base=None
         mean_donor = F.normalize(base.to(mean_donor.device).unsqueeze(0), dim=1).squeeze(0)
     return {"tokens": torch.stack(tokens, 0),
             "mean_donor": mean_donor,
-            "target": None, "target_cid": target_cid, "cls": cls}
+            "target": None, "target_cid": target_cid, "cls": int(cls),
+            "donor_shared": donor_shared, "target_shared": target_shared,
+            "donor_proto": donor_proto}
 
 
 if __name__ == "__main__":
