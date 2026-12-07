@@ -314,10 +314,14 @@ def train_transport(kind, dim, train_eps, val_eps, device, epochs=200, lr=1e-3,
             best_val = v
             best = {k: p.detach().clone() for k, p in model.state_dict().items()}
             best_src = per_src
+            model._best_epoch = _epoch
     if best:
         model.load_state_dict(best)
     model._val_source_scores = best_src
+    model._best_val = best_val
+    model._best_epoch = int(getattr(model, "_best_epoch", -1))
     model._param_count = sum(p.numel() for p in model.parameters())
+    model._param_norm = float(sum(p.detach().norm().item() for p in model.parameters()))
     return model
 
 

@@ -174,7 +174,8 @@ def main():
                     "max_shared": max(n_shared) if n_shared else 0,
                     "fallback_mean": bool(fallback),
                 })
-                protos[c] = s2.transport_proto(args.transport, model, ep, gamma=0.3)
+                protos[c] = s2.transport_proto(args.transport, model, ep,
+                                                   gamma=args.transport_gamma)
             else:
                 transport_diag.append({"class": int(c), "donors": 0,
                                        "fallback": "no_donor"})
@@ -240,6 +241,9 @@ def main():
         "recon_train_source": recon_train_src,
         "recon_val_source": recon_val_src,
         "val_source_scores": getattr(model, "_val_source_scores", {}),
+        "best_val": float(getattr(model, "_best_val", 0.0)) if model is not None else 0.0,
+        "best_epoch": int(getattr(model, "_best_epoch", -1)) if model is not None else -1,
+        "param_norm": float(getattr(model, "_param_norm", 0.0)) if model is not None else 0.0,
         "head_seed": head_seed,
         "transport_seed": transport_seed,
         "train_source_counts": {s: sum(1 for e in train_eps if e.get("source") == s)
