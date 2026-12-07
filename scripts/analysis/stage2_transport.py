@@ -263,6 +263,75 @@ def _procrustes_transport(ep, alpha=1.0):
     return F.normalize(torch.stack(preds).mean(0), dim=0)
 
 
+def _fit_procrustes(x, y, alpha=1.0):
+    xm, ym = x.mean(0, keepdim=True), y.mean(0, keepdim=True)
+    xc, yc = x - xm, y - ym
+    cov = xc.t() @ yc + alpha * torch.eye(xc.shape[1], device=xc.device)
+    u, _s, vh = torch.linalg.svd(cov, full_matrices=False)
+    return u @ vh, xm.squeeze(0), ym.squeeze(0)
+
+
+def procrustes_diagnostics(ep, alpha=1.0):
+    """Structural diagnostics from TRAIN prototypes only (no TEST labels)."""
+    ns = [int(x.shape[0]) for x in ep["donor_shared"]]
+    ranks, loo, rdiff = [], [], []
+    transport_preds = []
+    for x, y, p in zip(ep["donor_shared"], ep["target_shared"],
+                       ep["donor_proto"]):
+        if x.shape[0] >= 2:
+            xc = x - x.mean(0, keepdim=True)
+            ranks.append(int(torch.linalg.matrix_rank(xc).item()))
+            r, xm, ym = _fit_procrustes(x, y, alpha)
+            rdiff.append(float((r - torch.eye(r.shape[0], device=r.device)).norm()))
+            transport_preds.append((p - xm) @ r + ym)
+        if x.shape[0] >= 3:
+            errs = []
+            for i in range(x.shape[0]):
+                keep = torch.ones(x.shape[0], dtype=torch.bool, device=x.device)
+                keep[i] = False
+                r, xm, ym = _fit_procrustes(x[keep], y[keep], alpha)
+                pred = (x[i] - xm) @ r + ym
+                errs.append(1.0 - float(torch.nn.functional.cosine_similarity(
+                    pred.unsqueeze(0), y[i].unsqueeze(0))))
+            loo.append(float(np.mean(errs)))
+    tvar = 0.0
+    if len(transport_preds) >= 2:
+        sims = []
+        for i in range(len(transport_preds)):
+            for j in range(i + 1, len(transport_preds)):
+                sims.append(float(torch.nn.functional.cosine_similarity(
+                    transport_preds[i].unsqueeze(0),
+                    transport_preds[j].unsqueeze(0))))
+        tvar = float(1.0 - np.mean(sims))
+    return {
+        "donor_count": len(ns),
+        "shared_mean": float(np.mean(ns)) if ns else 0.0,
+        "shared_min": int(min(ns)) if ns else 0,
+        "eff_rank": float(np.mean(ranks)) if ranks else 0.0,
+        "loo_err": float(np.mean(loo)) if loo else float("nan"),
+        "r_minus_i": float(np.mean(rdiff)) if rdiff else float("nan"),
+        "transport_var": tvar,
+    }
+
+
+def reliability_weight(ep, mode="none", source=None, min_donors=2, min_shared=2):
+    """TRAIN/VAL-only shrinkage weight for Procrustes transport."""
+    if mode == "none":
+        return 1.0
+    diag = procrustes_diagnostics(ep)
+    src = source or ep.get("source", "?")
+    if diag["donor_count"] < min_donors or diag["shared_min"] < min_shared:
+        return 0.0
+    if mode == "seu_fallback" and src == "SEU":
+        return 0.0
+    if mode == "heuristic":
+        d = min(1.0, (diag["donor_count"] - 1.0) / 2.0)
+        s = min(1.0, (diag["shared_mean"] - 2.0) / 2.0)
+        r = min(1.0, max(0.0, diag["r_minus_i"] / 2.0))
+        return float(max(0.0, min(1.0, 0.5 * d + 0.4 * s + 0.1 * r)))
+    return 1.0
+
+
 def train_transport(kind, dim, train_eps, val_eps, device, epochs=200, lr=1e-3,
                     gamma=0.3, weight_decay=1e-2, rank=16):
     if kind in ("donor", "mean", "ridge", "procrustes"):

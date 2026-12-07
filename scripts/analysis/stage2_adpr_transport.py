@@ -43,6 +43,10 @@ def main():
     ap.add_argument("--transport-wd", type=float, default=1e-2)
     ap.add_argument("--transport-rank", type=int, default=16)
     ap.add_argument("--transport-gamma", type=float, default=0.3)
+    ap.add_argument("--reliability-gate", default="none",
+                    choices=["none", "seu_fallback", "heuristic"])
+    ap.add_argument("--gate-min-donors", type=int, default=2)
+    ap.add_argument("--gate-min-shared", type=int, default=2)
     ap.add_argument("--analysis-seed", type=int, default=1234)
     ap.add_argument("--head-seed", type=int, default=None)
     ap.add_argument("--transport-seed", type=int, default=None)
@@ -168,14 +172,31 @@ def main():
                 n_shared = [int(x.shape[0]) for x in ep["donor_shared"]]
                 ridge_ok = any(n >= 2 for n in n_shared)
                 fallback = (args.transport in ("ridge", "procrustes") and not ridge_ok)
+                pred = s2.transport_proto(args.transport, model, ep,
+                                          gamma=args.transport_gamma)
+                rho = 1.0
+                gate_diag = None
+                if args.transport == "procrustes" and args.reliability_gate != "none":
+                    rho = s2.reliability_weight(
+                        ep, mode=args.reliability_gate, source=ep.get("source"),
+                        min_donors=args.gate_min_donors,
+                        min_shared=args.gate_min_shared)
+                    gate_diag = s2.procrustes_diagnostics(ep)
                 transport_diag.append({
                     "class": int(c), "donors": len(n_shared),
                     "min_shared": min(n_shared) if n_shared else 0,
                     "max_shared": max(n_shared) if n_shared else 0,
                     "fallback_mean": bool(fallback),
+                    "reliability_rho": float(rho),
+                    "gate_diag": gate_diag,
                 })
-                protos[c] = s2.transport_proto(args.transport, model, ep,
-                                                   gamma=args.transport_gamma)
+                if rho <= 0.0:
+                    protos[c] = ep["mean_donor"]
+                elif rho >= 1.0:
+                    protos[c] = pred
+                else:
+                    protos[c] = F.normalize(
+                        (1.0 - rho) * ep["mean_donor"] + rho * pred, dim=0)
             else:
                 transport_diag.append({"class": int(c), "donors": 0,
                                        "fallback": "no_donor"})
@@ -233,6 +254,9 @@ def main():
         "epochs": args.epochs,
         "lr": args.lr,
         "gamma": args.transport_gamma,
+        "reliability_gate": args.reliability_gate,
+        "gate_min_donors": args.gate_min_donors,
+        "gate_min_shared": args.gate_min_shared,
         "train_episodes": len(train_eps),
         "val_episodes": len(val_eps),
         "param_count": int(getattr(model, "_param_count", 0)) if model is not None else 0,

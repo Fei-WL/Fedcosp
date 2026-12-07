@@ -46,3 +46,31 @@ def test_low_rank_transport_is_not_overparameterized():
     model = LowRankTransport(1026, 128, rank=16)
     n_params = sum(p.numel() for p in model.parameters())
     assert n_params < 30000
+
+def _gate_episode():
+    torch.manual_seed(1)
+    x = torch.randn(3, 128)
+    return {
+        "donor_shared": [x, x + 0.01],
+        "target_shared": [x + 0.02, x + 0.03],
+        "donor_proto": [torch.randn(128), torch.randn(128)],
+        "source": "CWRU",
+    }
+
+
+def test_seu_single_donor_falls_back_to_donor():
+    from scripts.analysis.stage2_transport import reliability_weight
+    ep = _gate_episode()
+    ep["source"] = "SEU"
+    ep["donor_shared"] = ep["donor_shared"][:1]
+    ep["target_shared"] = ep["target_shared"][:1]
+    ep["donor_proto"] = ep["donor_proto"][:1]
+    assert reliability_weight(ep, "seu_fallback") == 0.0
+    assert reliability_weight(ep, "heuristic") == 0.0
+
+
+def test_gate_opens_for_multi_donor_multi_shared():
+    from scripts.analysis.stage2_transport import reliability_weight
+    ep = _gate_episode()
+    assert reliability_weight(ep, "seu_fallback") == 1.0
+    assert 0.0 < reliability_weight(ep, "heuristic") <= 1.0
