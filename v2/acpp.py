@@ -503,14 +503,21 @@ class ACPPServer(object):
                   for v, w, d in zip(vals, ws, deltas))
         return F.normalize(agg.unsqueeze(0), dim=1).squeeze(0)
 
-    def _parent_global(self):
+    def _parent_for_group(self, cids):
+        """Aggregate parent anchors only within one taxonomy group.
+
+        fine_proj is group-private (GROUP_PREFIXES), so parent vectors from
+        different groups live in different coordinate systems.  Averaging them
+        across groups is invalid even though the dimensions match.
+        """
         acc = {}
-        for cid, pm in self.parent_stats.items():
-            for p, v in pm.items():
+        for cid in cids:
+            for p, v in self.parent_stats.get(cid, {}).items():
                 acc.setdefault(p, []).append(v)
         out = {}
         for p, vals in acc.items():
-            out[p] = F.normalize(torch.stack(vals).mean(0).unsqueeze(0), dim=1).squeeze(0)
+            out[p] = F.normalize(torch.stack(vals).mean(0).unsqueeze(0),
+                                 dim=1).squeeze(0)
         return out
 
     def _graph_tables(self):
@@ -521,8 +528,8 @@ class ACPPServer(object):
         Both use only within-group fine edges and parent-only cross-group semantics.
         """
         class_tables = {}
-        parent_global = self._parent_global()
         for gid, cids in self._groups().items():
+            parent_global = self._parent_for_group(cids)
             cids = sorted(cids)
             clients = [self.clients[c] for c in cids]
             K = clients[0].num_classes
@@ -558,7 +565,9 @@ class ACPPServer(object):
                 class_base + parent[pidx] * 0.5 +
                 (vis.t() @ client_base) / vis.sum(0, keepdim=True).t().clamp_min(1.0) * 0.5,
                 dim=1)
-            client1 = F.normalize(client_base + 0.5 * (vis @ class1), dim=1)
+            client1 = F.normalize(
+                client_base + 0.5 * (vis @ class1) /
+                vis.sum(1, keepdim=True).clamp_min(1.0), dim=1)
             sim = F.normalize(class1, dim=1) @ F.normalize(class1, dim=1).t()
             sim.fill_diagonal_(-1e9)
             neigh = torch.softmax(sim / 0.1, dim=1) @ class1
@@ -741,6 +750,13 @@ class ACPPServer(object):
                                          else [])
             self.aggregate()
             self.build_tables(exclude_by_client=hidden_by_client)
+            # Visibility episodes exclude a fine class only for the *training*
+            # tables. Validation and the selected checkpoint must use the
+            # clean (full-statistics) prototypes, otherwise self.protos[cid]
+            # for the hidden class is a fallback donor value at snapshot time.
+            had_hidden = any(bool(v) for v in hidden_by_client.values())
+            if had_hidden:
+                self.build_tables()
             pv, vs = self.evaluate("val")
             sm = self._source_scores(pv)
             metric = str(self.acfg.get("selection_metric", "client_macro_f1"))
@@ -755,6 +771,9 @@ class ACPPServer(object):
                                  "time": time.time() - t0})
             if v > self.best["val"]:
                 self.best = {"round": rnd, "val": v, "snap": self._snapshot()}
+            if had_hidden:
+                # Next local round still needs the episode-excluded tables.
+                self.build_tables(exclude_by_client=hidden_by_client)
             self.log("[r %03d] val=%.4f best=%.4f (%.1fs)" %
                      (rnd, v, self.best["val"], time.time() - t0))
         if self.best["snap"] is not None:
