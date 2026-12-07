@@ -1,4 +1,4 @@
-﻿"""v2 联邦流程：客户端 / 服务器 / 入口（三种 mode 共用同一份代码）。
+"""v2 联邦流程：客户端 / 服务器 / 入口（三种 mode 共用同一份代码）。
 
 三种 mode（消融就是这个开关）：
 
@@ -299,28 +299,6 @@ class Client(object):
                     consist_mat[int(c)] = vec.to(self.device)
                     consist_valid[int(c)] = True
             consist_mat = nn.functional.normalize(consist_mat, dim=1)
-        parent_loss = None
-        if self.parent_loss_weight > 0 and local_protos and peer_protos:
-            n_idx = int(self.normal_index)
-            local_fault = [c for c in local_protos if int(c) != n_idx]
-            peer_fault = [c for c in peer_protos if int(c) != n_idx]
-            shared = [c for c in local_protos if c in peer_protos and int(c) != n_idx]
-            if local_fault and peer_fault and shared:
-                pFl = torch.stack([local_protos[c] for c in local_fault]).mean(0).to(self.device)
-                pFp = torch.stack([peer_protos[c] for c in peer_fault]).mean(0).to(self.device)
-                dl = torch.nn.functional.normalize(
-                    torch.stack([local_protos[c] for c in shared]).to(self.device) - pFl, dim=1)
-                dp = torch.nn.functional.normalize(
-                    torch.stack([peer_protos[c] for c in shared]).to(self.device) - pFp, dim=1)
-                loss_fault = (1.0 - (dl * dp).sum(dim=1)).mean()
-                loss_parent = loss_fault.new_zeros(())
-                if n_idx in local_protos and n_idx in peer_protos:
-                    pNl = local_protos[n_idx].to(self.device)
-                    pNp = peer_protos[n_idx].to(self.device)
-                    dNl = torch.nn.functional.normalize((pFl - pNl).unsqueeze(0), dim=1)
-                    dNp = torch.nn.functional.normalize((pFp - pNp).unsqueeze(0), dim=1)
-                    loss_parent = 1.0 - (dNl * dNp).sum(dim=1).mean()
-                parent_loss = loss_fault + loss_parent
         proto_mat, proto_valid, proto_w = None, None, 0.0
         if (global_protos and self.proto_baseline != "none"
                 and self.proto_baseline != "fedsc_faithful" and self.proto_weight > 0):
@@ -417,10 +395,37 @@ class Client(object):
                     totals[cl_name] = totals.get(cl_name, 0.0) + float(
                         cl_loss.detach().item()) * int(row_ok.sum())
 
-                if parent_loss is not None:
-                    loss = loss + self.parent_loss_weight * parent_loss
-                    totals["parent"] = totals.get("parent", 0.0) + float(
-                        parent_loss.detach().item()) * int(target.shape[0])
+                if self.parent_loss_weight > 0 and peer_protos:
+                    # Current-batch embeddings, not detached previous-round prototypes.
+                    emb_p = nn.functional.normalize(
+                        outputs.get("prototype_embedding", outputs["shared_embedding"]),
+                        dim=1)
+                    local_means = {}
+                    for c in target.unique():
+                        ci = int(c.item())
+                        local_means[ci] = emb_p[target == c].mean(0)
+                    n_idx = int(self.normal_index)
+                    shared_p = [c for c in local_means if c in peer_protos and c != n_idx]
+                    local_fault = [c for c in local_means if c != n_idx]
+                    peer_fault = [c for c in peer_protos if int(c) != n_idx]
+                    if shared_p and local_fault and peer_fault:
+                        pFl = torch.stack([local_means[c] for c in local_fault]).mean(0)
+                        pFp = torch.stack([peer_protos[c].to(self.device) for c in peer_fault]).mean(0)
+                        dl = nn.functional.normalize(
+                            torch.stack([local_means[c] for c in shared_p]) - pFl, dim=1)
+                        dp = nn.functional.normalize(
+                            torch.stack([peer_protos[c].to(self.device) for c in shared_p]) - pFp,
+                            dim=1)
+                        parent_batch = (1.0 - (dl * dp).sum(dim=1)).mean()
+                        if n_idx in local_means and n_idx in peer_protos:
+                            pNl = local_means[n_idx]
+                            pNp = peer_protos[n_idx].to(self.device)
+                            dNl = nn.functional.normalize((pFl - pNl).unsqueeze(0), dim=1)
+                            dNp = nn.functional.normalize((pFp - pNp).unsqueeze(0), dim=1)
+                            parent_batch = parent_batch + (1.0 - (dNl * dNp).sum(dim=1).mean())
+                        loss = loss + self.parent_loss_weight * parent_batch
+                        totals["parent"] = totals.get("parent", 0.0) + float(
+                            parent_batch.detach().item()) * int(target.shape[0])
 
                 if consist_mat is not None:
                     z_c = nn.functional.normalize(
@@ -519,6 +524,10 @@ class Client(object):
                         if mode_p in ("fedproto", "fedgp"):
                             cos = (z * proto_mat[target]).sum(dim=1)
                             proto_loss = (1.0 - cos[rows]).mean()
+                        elif mode_p == "fedmr":
+                            raise NotImplementedError(
+                                "FedMR prototype/manifold loss is not implemented; "
+                                "refusing to silently train it as proto_loss=0.")
                         elif mode_p == "fedtgp":
                             logits_p = z @ proto_mat.t() / self.proto_tau
                             pos = nn.functional.one_hot(target, self.num_classes).bool()
@@ -719,7 +728,7 @@ class Server(object):
         self.peer_protos = {}
         self.local_protos = {}
         self.proto_baseline = str(cfg.get("fedcosp", {}).get("proto_baseline", "none")).lower()
-        self.proto_momentum = float(cfg.get("fedcosp", {}).get("proto_momentum", 0.5) or 0.5)
+        self.proto_momentum = float(cfg.get("fedcosp", {}).get("proto_momentum", 0.5))
         self.proto_tau = float(cfg.get("fedcosp", {}).get("proto_tau", 0.1) or 0.1)
         self.proto_margin = float(cfg.get("fedcosp", {}).get("proto_margin", 0.0) or 0.0)
         self.global_protos = {}
@@ -729,8 +738,14 @@ class Server(object):
         self.fedsc_co = {}
         self.consist_max_group = int(
             cfg.get("fedcosp", {}).get("consist_max_group", 0) or 0)
+        self.cl_local_weight = float(cfg.get("fedcosp", {}).get("cl_local_weight", 0.0) or 0.0)
         self.cl_peer_weight = float(cfg.get("fedcosp", {}).get("cl_peer_weight", 0.0) or 0.0)
         self.align_weight = float(cfg.get("fedcosp", {}).get("align_loss", 0.0) or 0.0)
+        self.parent_loss_weight = float(
+            cfg.get("fedcosp", {}).get("parent_loss_weight", 0.0) or 0.0)
+        self.consist_weight = float(
+            cfg.get("fedcosp", {}).get("consist_weight", 0.0) or 0.0)
+        self.mpc_weight = float(cfg.get("fedcosp", {}).get("mpc_weight", 0.0) or 0.0)
         self.stats_every = int(cfg.get("fedcosp", {}).get("motif", {}).get("stats_every", 5))
         self.peer_weight_mode = str(cfg.get("fedcosp", {}).get("peer_weight_mode", "counts")).lower()
         self.peer_ema = float(cfg.get("fedcosp", {}).get("peer_ema", 0.0) or 0.0)
@@ -1057,7 +1072,15 @@ class Server(object):
                         "var": 0.5 * self.style_stats["var"] + 0.5 * new_var}
 
             # 独立于 motif 的 peer 原型记忆（CL-peer / align-loss 用）
-            do_cl_stats = ((self.cl_peer_weight > 0 or self.align_weight > 0)
+            needs_proto_stats = any([
+                self.cl_local_weight > 0,
+                self.cl_peer_weight > 0,
+                self.align_weight > 0,
+                self.parent_loss_weight > 0,
+                self.consist_weight > 0,
+                self.mpc_weight > 0,
+            ])
+            do_cl_stats = (needs_proto_stats
                            and (round_idx % max(1, self.stats_every) == 0
                                 or round_idx == self.rounds - 1))
             if do_cl_stats:
@@ -1089,7 +1112,9 @@ class Server(object):
                                     if sims:
                                         dom_sim[other] = max(0.0, float(np.mean(sims)))
                             protos_i = {}
-                            for cls, mean in own.items():
+                            group_classes = sorted({c for other in cids
+                                                    for c in means_by_client[other]})
+                            for cls in group_classes:
                                 entries = []
                                 for other in cids:
                                     if other == client_id or cls not in means_by_client[other]:
@@ -1423,7 +1448,7 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
         "proto_weight": float(fedcosp.get("proto_weight", 0.1) or 0.1),
         "proto_tau": float(fedcosp.get("proto_tau", 0.1) or 0.1),
         "proto_margin": float(fedcosp.get("proto_margin", 0.0) or 0.0),
-        "proto_momentum": float(fedcosp.get("proto_momentum", 0.5) or 0.5),
+        "proto_momentum": float(fedcosp.get("proto_momentum", 0.5)),
         "peer_weight_mode": str(fedcosp.get("peer_weight_mode", "counts")),
         "peer_ema": float(fedcosp.get("peer_ema", 0.0) or 0.0),
         "peer_domain_aware": bool(fedcosp.get("peer_domain_aware", False)),

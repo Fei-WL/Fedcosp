@@ -10,6 +10,7 @@ import argparse
 import copy
 import json
 import os
+import random
 import sys
 
 import numpy as np
@@ -128,7 +129,13 @@ def main():
     ap.add_argument("--label-smoothing", type=float, default=0.0)
     ap.add_argument("--use-saved-protos", action="store_true",
                     help="原型基线：使用 best.pt 中保存的服务器原型作为 donor（与主表口径一致）")
+    ap.add_argument("--seed", type=int, default=1234)
     args = ap.parse_args()
+
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    torch.cuda.manual_seed_all(args.seed)
 
     cfg = load_config(args.config)
     global device
