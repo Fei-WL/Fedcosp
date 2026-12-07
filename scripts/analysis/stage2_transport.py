@@ -397,7 +397,7 @@ def train_transport(kind, dim, train_eps, val_eps, device, epochs=200, lr=1e-3,
 
 
 @torch.no_grad()
-def transport_proto(kind, model, ep, gamma=0.3):
+def transport_proto(kind, model, ep, gamma=0.3, alpha=1.0):
     if kind == "donor":
         return ep["mean_donor"]
     if kind == "mean":
@@ -405,7 +405,7 @@ def transport_proto(kind, model, ep, gamma=0.3):
     if kind == "ridge":
         return _ridge_transport(ep)
     if kind == "procrustes":
-        return _procrustes_transport(ep)
+        return _procrustes_transport(ep, alpha=alpha)
     if model is None:
         return ep["mean_donor"]
     return F.normalize(ep["mean_donor"] +

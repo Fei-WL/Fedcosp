@@ -43,6 +43,9 @@ def main():
     ap.add_argument("--transport-wd", type=float, default=1e-2)
     ap.add_argument("--transport-rank", type=int, default=16)
     ap.add_argument("--transport-gamma", type=float, default=0.3)
+    ap.add_argument("--readout", default="adpr",
+                    choices=["adpr", "fixed_donor_threshold", "pure_proto"])
+    ap.add_argument("--procrustes-alpha", type=float, default=1.0)
     ap.add_argument("--reliability-gate", default="none",
                     choices=["none", "hard", "seu_fallback", "heuristic"])
     ap.add_argument("--gate-min-donors", type=int, default=2)
@@ -144,7 +147,9 @@ def main():
         from collections import defaultdict
         by = defaultdict(list)
         for ep in eps:
-            pred = s2.transport_proto(args.transport, model, ep, args.transport_gamma)
+            pred = s2.transport_proto(args.transport, model, ep,
+                                      args.transport_gamma,
+                                      alpha=args.procrustes_alpha)
             by[ep.get("source", "?")].append(float((pred * ep["target"]).sum()))
         per = {k: float(np.mean(v)) for k, v in by.items()}
         return (float(np.mean(list(per.values()))) if per else float("nan")), per
@@ -160,6 +165,7 @@ def main():
         unseen = [c for c in range(K) if c not in set(seen)]
         # prototypes: seen local; unseen transported prior
         protos = d["mu"].clone()
+        donor_fixed = {}
         transport_diag = []
         for c in unseen:
             saved = d.get("saved", {})
@@ -169,11 +175,13 @@ def main():
             base = saved[c] if (args.base == "saved" and c in saved) else None
             ep = s2.make_episode_missing(cid, c, data, parents, normal_index, base=base)
             if ep is not None:
+                donor_fixed[c] = ep["mean_donor"]
                 n_shared = [int(x.shape[0]) for x in ep["donor_shared"]]
                 ridge_ok = any(n >= 2 for n in n_shared)
                 fallback = (args.transport in ("ridge", "procrustes") and not ridge_ok)
                 pred = s2.transport_proto(args.transport, model, ep,
-                                          gamma=args.transport_gamma)
+                                          gamma=args.transport_gamma,
+                                          alpha=args.procrustes_alpha)
                 rho = 1.0
                 gate_diag = None
                 if args.transport == "procrustes" and args.reliability_gate != "none":
@@ -207,6 +215,11 @@ def main():
                     fault = [protos[s] for s in seen if s != normal_index]
                     protos[c] = F.normalize(torch.stack(fault).mean(0).unsqueeze(0),
                                              dim=1).squeeze(0)
+        if donor_fixed:
+            donor_fixed_mat = F.normalize(torch.stack(
+                [donor_fixed.get(c, protos[c]) for c in unseen]), dim=1).to(device)
+        else:
+            donor_fixed_mat = None
         seen_mat = F.normalize(torch.stack([protos[c] for c in seen]), dim=1).to(device)
         donor_mat = (F.normalize(torch.stack([protos[c] for c in unseen]), dim=1).to(device)
                      if unseen else None)
@@ -221,23 +234,38 @@ def main():
             thr = float(np.quantile((s_un_va - s_seen_va).cpu().numpy(), args.fpr))
         else:
             thr = 1e9
+        if donor_fixed_mat is not None:
+            s_un_va_fixed = (fva @ donor_fixed_mat.t()).max(1).values
+            thr_fixed = float(np.quantile((s_un_va_fixed - s_seen_va).cpu().numpy(), args.fpr))
+        else:
+            thr_fixed = 1e9
         head_te = d["lte"].clone()
         mask_te = torch.full_like(head_te, -1e9); mask_te[:, seen] = 0.0
         head_pred = (head_te + mask_te).argmax(1).numpy()
         fte = F.normalize(d["fte"].to(device), dim=1)
         s_seen_te = (fte @ seen_mat.t()).max(1).values
         pred = head_pred.copy()
-        if donor_mat is not None and unseen:
-            s_un_te = (fte @ donor_mat.t()).max(1).values
-            route = ((s_un_te - s_seen_te) > thr).detach().cpu().numpy()
+        route_n = 0
+        if args.readout == "pure_proto":
+            all_mat = F.normalize(torch.stack([protos[c] for c in range(K)]), dim=1)
+            pred = (fte @ all_mat.t()).argmax(1).detach().cpu().numpy()
+        elif donor_mat is not None and unseen:
+            if args.readout == "fixed_donor_threshold":
+                s_route = (fte @ donor_fixed_mat.t()).max(1).values
+                thr_use = thr_fixed
+            else:
+                s_route = (fte @ donor_mat.t()).max(1).values
+                thr_use = thr
+            route = ((s_route - s_seen_te) > thr_use).detach().cpu().numpy()
             un_pred = np.array(unseen)[(fte @ donor_mat.t()).argmax(1).detach().cpu().numpy()]
             pred[route] = un_pred[route]
+            route_n = int(route.sum())
         y = d["yte"].numpy()
         per_client[cid] = {
             "all": macro(y, pred, list(range(K))),
             "seen": macro(y, pred, seen),
             "unseen": macro(y, pred, unseen) if unseen else None,
-            "route": int(((s_un_te - s_seen_te) > thr).sum()) if donor_mat is not None and unseen else 0,
+            "route": route_n,
             "n": int(len(y)),
             "transport_diag": transport_diag,
         }
@@ -254,6 +282,8 @@ def main():
         "epochs": args.epochs,
         "lr": args.lr,
         "gamma": args.transport_gamma,
+        "readout": args.readout,
+        "procrustes_alpha": args.procrustes_alpha,
         "reliability_gate": args.reliability_gate,
         "gate_min_donors": args.gate_min_donors,
         "gate_min_shared": args.gate_min_shared,
