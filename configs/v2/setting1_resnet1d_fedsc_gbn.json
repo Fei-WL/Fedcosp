@@ -1,0 +1,99 @@
+{
+  "_comment": "2026-11-26 统一协议数据集 Setting1（14 客户端，CWRU4/SEU5/SDUST10/HUST9 类，60/20/20）。用于下限 local_only 与上限定界基线。",
+  "dataset": {
+    "root": "/home/fwl/Project/dataset/RotateBearing",
+    "base_dir": "00Base",
+    "setting": "Setting1",
+    "mmap": true,
+    "root_env_override": "FEDCOSP_DATA_ROOT"
+  },
+  "task": {
+    "normal_local_index": 0
+  },
+  "model": {
+    "backbone": "resnet1d",
+    "params": {
+      "width": 16,
+      "backbone_out_dim": 128,
+      "shared_dim": 128,
+      "private_dim": 128,
+      "backbone_dropout": 0.1,
+      "dropout": 0.0,
+      "backbone_kwargs": {
+        "width": 16,
+        "blocks": [
+          2,
+          2,
+          2,
+          2
+        ],
+        "zero_init_residual": true
+      }
+    }
+  },
+  "fedcosp": {
+    "fault_slots": 4,
+    "assignment_temp": 0.1,
+    "prototype_init_seed": 0,
+    "share_bn_buffers": false,
+    "loss_weights": {
+      "coarse": 0.5,
+      "align": 0.1,
+      "sep": 0.1,
+      "balance": 0.05
+    },
+    "motif": {
+      "enabled": false,
+      "num_slots": 16,
+      "eps": 0.05,
+      "ot_iters": 10,
+      "col_ratio": 0.8,
+      "lam_rec": 0.1,
+      "lam_sparse": 0.01,
+      "lam_cover": 0.01,
+      "ema": 0.9,
+      "init_seed": 0,
+      "random": false,
+      "stats_every": 5
+    },
+    "ce_mask": false,
+    "cl_local_weight": 0.0,
+    "cl_peer_weight": 0.0,
+    "cl_tau": 0.1,
+    "proto_baseline": "fedsc_faithful",
+    "proto_weight": 0.1,
+    "proto_tau": 0.1,
+    "proto_margin": 0.0,
+    "proto_momentum": 0.5,
+    "peer_weight_mode": "counts",
+    "peer_ema": 0.0,
+    "peer_domain_aware": false,
+    "fedfa": false,
+    "fedfa_alpha": 0.5,
+    "mpc_weight": 0.0,
+    "mpc_tau": 0.1,
+    "bn_share_scope": "group",
+    "bn_share_max_group": 3
+  },
+  "dataloader": {
+    "batch_size": 64,
+    "num_workers": 0,
+    "pin_memory": false,
+    "drop_last": false
+  },
+  "federated": {
+    "rounds": 100,
+    "local_epochs": 1,
+    "optimizer": "adamw",
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "max_batches": 0
+  },
+  "evaluation": {
+    "selection_metric": "client_macro_f1",
+    "patience": 20,
+    "min_rounds": 20
+  },
+  "output_dir": "outputs/v2/setting1",
+  "seed": 3407
+}
