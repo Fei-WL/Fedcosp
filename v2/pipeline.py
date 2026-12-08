@@ -1502,6 +1502,8 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
 def main(argv=None):
     parser = argparse.ArgumentParser(description="v2 联邦原型学习（三模式）")
     parser.add_argument("--config", required=True)
+    parser.add_argument("--backbone", default=None,
+                        help="覆盖 config 的 model.backbone，例如 smallcnn / resnet1d / transformer1d")
     parser.add_argument("--mode", default="full", choices=MODES)
     parser.add_argument("--base-dir", default=None)
     parser.add_argument("--setting", default=None)
@@ -1588,6 +1590,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     cfg = load_config(args.config)
+    if args.backbone is not None:
+        cfg.setdefault("model", {})["backbone"] = str(args.backbone)
     federated = cfg.setdefault("federated", {})
     if args.local_epochs is not None:
         federated["local_epochs"] = int(args.local_epochs)

@@ -1,0 +1,50 @@
+import torch
+
+from v2.backbones import (ResNet1D, Transformer1D, build_backbone,
+                          count_parameters, convert_norm)
+
+
+def test_resnet1d_shape_and_finite():
+    model = ResNet1D(in_channels=1, width=8, out_dim=32,
+                     blocks=(1, 1, 1, 1))
+    x = torch.randn(2, 1024, 1)
+    y = model(x)
+    assert y.shape == (2, 32)
+    assert torch.isfinite(y).all()
+    assert count_parameters(model) < 1_000_000
+
+
+def test_transformer1d_shape_and_finite():
+    model = Transformer1D(in_channels=1, width=8, out_dim=32, d_model=32,
+                          nhead=4, num_layers=1, dim_feedforward=64,
+                          patch_size=16, patch_stride=8)
+    x = torch.randn(2, 1024, 1)
+    y = model(x)
+    assert y.shape == (2, 32)
+    assert torch.isfinite(y).all()
+    assert count_parameters(model) < 1_000_000
+
+
+def test_registry_and_aliases():
+    assert isinstance(build_backbone("resnet1d", width=8, out_dim=16),
+                      ResNet1D)
+    assert isinstance(build_backbone("transformer", width=8, out_dim=16,
+                                     d_model=32, nhead=4),
+                      Transformer1D)
+
+
+def test_resnet_norm_conversion_keeps_forward():
+    model = convert_norm(ResNet1D(in_channels=1, width=8, out_dim=16,
+                                  blocks=(1, 1, 1, 1)), "gn")
+    y = model(torch.randn(2, 512, 1))
+    assert y.shape == (2, 16)
+    assert torch.isfinite(y).all()
+
+
+def test_unknown_backbone_raises():
+    try:
+        build_backbone("not_a_backbone")
+    except ValueError as exc:
+        assert "未知骨干" in str(exc)
+    else:
+        raise AssertionError("unknown backbone must raise")

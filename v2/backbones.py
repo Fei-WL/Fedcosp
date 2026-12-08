@@ -81,6 +81,151 @@ class SmallCNN1D(nn.Module):
 
 
 
+
+
+class ResNetBasicBlock(nn.Module):
+    """Pre-activation-free ResNet basic block for 1D signals."""
+
+    expansion = 1
+
+    def __init__(self, in_channels, out_channels, stride=1, downsample=None):
+        super(ResNetBasicBlock, self).__init__()
+        self.conv1 = nn.Conv1d(in_channels, out_channels, kernel_size=3,
+                               stride=stride, padding=1, bias=False)
+        self.bn1 = nn.BatchNorm1d(out_channels)
+        self.relu = nn.ReLU(inplace=True)
+        self.conv2 = nn.Conv1d(out_channels, out_channels, kernel_size=3,
+                               stride=1, padding=1, bias=False)
+        self.bn2 = nn.BatchNorm1d(out_channels)
+        self.downsample = downsample
+
+    def forward(self, x):
+        identity = x
+        out = self.relu(self.bn1(self.conv1(x)))
+        out = self.bn2(self.conv2(out))
+        if self.downsample is not None:
+            identity = self.downsample(x)
+        out = self.relu(out + identity)
+        return out
+
+
+class ResNet1D(nn.Module):
+    """Compact ResNet-18-style 1D encoder.
+
+    Contract: ``[B, L, C] -> [B, out_dim]``.  BatchNorm is used so the
+    existing FedBN / group-BN / convert_norm paths continue to work.
+    """
+
+    def __init__(self, in_channels=1, width=24, out_dim=128, dropout=0.0,
+                 blocks=(2, 2, 2, 2), zero_init_residual=True):
+        super(ResNet1D, self).__init__()
+        width = int(width)
+        if width <= 0 or out_dim <= 0:
+            raise ValueError("width / out_dim must be positive")
+        self.in_channels = int(in_channels)
+        self.out_dim = int(out_dim)
+        self.stem = nn.Sequential(
+            nn.Conv1d(self.in_channels, width, kernel_size=7, stride=2,
+                      padding=3, bias=False),
+            nn.BatchNorm1d(width),
+            nn.ReLU(inplace=True),
+            nn.MaxPool1d(kernel_size=3, stride=2, padding=1),
+        )
+        channels = [width, width * 2, width * 4, width * 8]
+        layers = []
+        in_ch = width
+        for stage, (out_ch, n_blocks) in enumerate(zip(channels, blocks)):
+            stride = 1 if stage == 0 else 2
+            for block_idx in range(int(n_blocks)):
+                downsample = None
+                block_stride = stride if block_idx == 0 else 1
+                if block_stride != 1 or in_ch != out_ch:
+                    downsample = nn.Sequential(
+                        nn.Conv1d(in_ch, out_ch, kernel_size=1,
+                                  stride=block_stride, bias=False),
+                        nn.BatchNorm1d(out_ch),
+                    )
+                layers.append(ResNetBasicBlock(in_ch, out_ch, block_stride,
+                                               downsample))
+                in_ch = out_ch
+        self.layers = nn.Sequential(*layers)
+        self.pool = nn.AdaptiveAvgPool1d(1)
+        self.project = nn.Sequential(
+            nn.Dropout(p=float(dropout)),
+            nn.Linear(channels[-1], self.out_dim),
+        )
+        if zero_init_residual:
+            for m in self.modules():
+                if isinstance(m, ResNetBasicBlock):
+                    nn.init.zeros_(m.bn2.weight)
+
+    def forward(self, x_enc, x_mark_enc=None):
+        if x_enc.dim() != 3:
+            raise ValueError("input must be [B, L, C], got %s" % (tuple(x_enc.shape),))
+        x = x_enc.transpose(1, 2).contiguous()
+        x = self.stem(x)
+        x = self.layers(x)
+        x = self.pool(x).flatten(1)
+        return self.project(x)
+
+
+class Transformer1D(nn.Module):
+    """Small patch-based 1D Transformer encoder.
+
+    The signal is tokenized with a strided Conv1d patch embedder, a learned
+    CLS token is prepended, and a standard pre-LN TransformerEncoder is used.
+    Contract: ``[B, L, C] -> [B, out_dim]``.
+    """
+
+    def __init__(self, in_channels=1, width=24, out_dim=128, dropout=0.0,
+                 d_model=128, nhead=4, num_layers=2, dim_feedforward=256,
+                 patch_size=16, patch_stride=8, max_patches=512):
+        super(Transformer1D, self).__init__()
+        d_model = int(d_model)
+        nhead = int(nhead)
+        if d_model % nhead != 0:
+            raise ValueError("d_model must be divisible by nhead")
+        self.in_channels = int(in_channels)
+        self.out_dim = int(out_dim)
+        self.patch_size = int(patch_size)
+        self.patch_stride = int(patch_stride)
+        self.max_patches = int(max_patches)
+        self.patch_embed = nn.Conv1d(self.in_channels, d_model,
+                                     kernel_size=self.patch_size,
+                                     stride=self.patch_stride)
+        self.cls_token = nn.Parameter(torch.zeros(1, 1, d_model))
+        self.pos_embed = nn.Parameter(torch.zeros(1, self.max_patches + 1, d_model))
+        nn.init.trunc_normal_(self.cls_token, std=0.02)
+        nn.init.trunc_normal_(self.pos_embed, std=0.02)
+        layer = nn.TransformerEncoderLayer(
+            d_model=d_model, nhead=nhead, dim_feedforward=int(dim_feedforward),
+            dropout=float(dropout), activation="gelu", batch_first=True,
+            norm_first=True)
+        self.encoder = nn.TransformerEncoder(layer, num_layers=int(num_layers))
+        self.norm = nn.LayerNorm(d_model)
+        self.project = nn.Sequential(
+            nn.Dropout(p=float(dropout)),
+            nn.Linear(d_model, self.out_dim),
+        )
+
+    def forward(self, x_enc, x_mark_enc=None):
+        if x_enc.dim() != 3:
+            raise ValueError("input must be [B, L, C], got %s" % (tuple(x_enc.shape),))
+        x = x_enc.transpose(1, 2).contiguous()
+        x = self.patch_embed(x)                       # [B, d_model, N]
+        x = x.transpose(1, 2).contiguous()             # [B, N, d_model]
+        n = x.shape[1]
+        if n + 1 > self.pos_embed.shape[1]:
+            raise ValueError("sequence too long: %d patches > max_patches=%d"
+                             % (n, self.max_patches))
+        cls = self.cls_token.expand(x.shape[0], -1, -1)
+        x = torch.cat([cls, x], dim=1)
+        x = x + self.pos_embed[:, :n + 1]
+        x = self.encoder(x)
+        x = self.norm(x[:, 0])
+        return self.project(x)
+
+
 def _gn_groups(channels):
     for g in (8, 4, 2, 1):
         if channels % g == 0:
@@ -114,7 +259,14 @@ def convert_norm(module, mode="gn"):
     return module
 
 
-BACKBONES = {"smallcnn": SmallCNN1D}
+BACKBONES = {
+    "smallcnn": SmallCNN1D,
+    "resnet1d": ResNet1D,
+    "transformer1d": Transformer1D,
+    # convenience aliases
+    "resnet": ResNet1D,
+    "transformer": Transformer1D,
+}
 
 
 def build_backbone(name, **kwargs):
@@ -136,3 +288,7 @@ if __name__ == "__main__":
         x = torch.zeros(2, 1024, 1)
         out = model(x)
         print("width=%2d  params=%6d  out=%s" % (width, count_parameters(model), tuple(out.shape)))
+    for name, cls in [("resnet1d", ResNet1D), ("transformer1d", Transformer1D)]:
+        model = cls(in_channels=1, out_dim=128)
+        out = model(torch.zeros(2, 1024, 1))
+        print("%-13s params=%8d out=%s" % (name, count_parameters(model), tuple(out.shape)))
