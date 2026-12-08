@@ -1296,7 +1296,7 @@ def build_experiment(cfg, base_dir=None, setting=None, clients=None, device_spec
     backbone = _make_backbone(0)
     resolved_backbone = {
         "name": backbone_name,
-        "kwargs": dict(last_kwargs),
+        "kwargs": dict(getattr(backbone, "backbone_kwargs", last_kwargs)),
         "param_count": int(count_parameters(backbone)),
     }
     cfg.setdefault("model", {})["backbone_effective"] = resolved_backbone

@@ -124,6 +124,11 @@ class ResNet1D(nn.Module):
             raise ValueError("width / out_dim must be positive")
         self.in_channels = int(in_channels)
         self.out_dim = int(out_dim)
+        self.backbone_kwargs = {
+            "width": width, "out_dim": self.out_dim, "dropout": float(dropout),
+            "blocks": tuple(int(b) for b in blocks),
+            "zero_init_residual": bool(zero_init_residual),
+        }
         self.stem = nn.Sequential(
             nn.Conv1d(self.in_channels, width, kernel_size=7, stride=2,
                       padding=3, bias=False),
@@ -190,6 +195,12 @@ class Transformer1D(nn.Module):
             raise ValueError("d_model must be divisible by nhead")
         self.in_channels = int(in_channels)
         self.out_dim = int(out_dim)
+        self.backbone_kwargs = {
+            "d_model": d_model, "nhead": nhead, "num_layers": int(num_layers),
+            "dim_feedforward": int(dim_feedforward), "patch_size": int(patch_size),
+            "patch_stride": int(patch_stride), "max_patches": int(max_patches),
+            "out_dim": self.out_dim, "dropout": float(dropout),
+        }
         self.patch_size = int(patch_size)
         self.patch_stride = int(patch_stride)
         self.max_patches = int(max_patches)
