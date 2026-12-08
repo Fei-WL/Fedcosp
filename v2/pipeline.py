@@ -1496,6 +1496,9 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
         "backbone_effective": cfg.get("model", {}).get("backbone_effective"),
     }
     summary["config_effective"] = effective
+    # Redundant top-level copy for consumers that inspect summary.json directly.
+    for key in ("backbone", "backbone_params", "backbone_effective"):
+        summary[key] = effective.get(key)
     summary["meta"] = {"mode": mode, "device": str(device), "shared_dim": shared_dim,
                        "client_fine_classes": dict((cid, client_objs[cid].num_classes)
                                                    for cid in sorted(client_objs))}

@@ -107,3 +107,56 @@ def test_backbone_coverage_checks_shared_and_private():
     shared = {k: v for k, v in state.items() if not k.endswith("running_mean")}
     private = {k: v for k, v in state.items() if k.endswith("running_mean")}
     check_backbone_coverage(model, shared, private)
+
+def _train_step(model, x, y, lr=1e-3):
+    import torch
+    model.train()
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+    logits = model(x)
+    loss = torch.nn.functional.cross_entropy(logits, y)
+    opt.zero_grad()
+    loss.backward()
+    grads = [p.grad for p in model.parameters() if p.grad is not None]
+    assert grads
+    assert all(torch.isfinite(g).all() for g in grads)
+    assert any(float(g.abs().sum()) > 0 for g in grads)
+    opt.step()
+    loss2 = torch.nn.functional.cross_entropy(model(x), y)
+    assert torch.isfinite(loss2)
+    return float(loss), float(loss2)
+
+
+def test_resnet_backward_and_optimizer_step():
+    torch.manual_seed(7)
+    model = ResNet1D(in_channels=1, width=8, out_dim=16,
+                     blocks=(1, 1, 1, 1), dropout=0.1)
+    x = torch.randn(4, 512, 1)
+    y = torch.randint(0, 4, (4,))
+    _train_step(model, x, y)
+
+
+def test_transformer_backward_and_optimizer_step():
+    torch.manual_seed(7)
+    model = Transformer1D(in_channels=1, out_dim=16, d_model=32, nhead=4,
+                          num_layers=1, dim_feedforward=64,
+                          patch_size=16, patch_stride=8, dropout=0.1)
+    x = torch.randn(4, 512, 1)
+    y = torch.randint(0, 4, (4,))
+    _train_step(model, x, y)
+
+
+def test_resnet_checkpoint_roundtrip():
+    torch.manual_seed(11)
+    model = ResNet1D(in_channels=1, width=8, out_dim=16,
+                     blocks=(1, 1, 1, 1))
+    model.eval()
+    x = torch.randn(2, 256, 1)
+    with torch.no_grad():
+        before = model(x)
+    clone = ResNet1D(in_channels=1, width=8, out_dim=16,
+                     blocks=(1, 1, 1, 1))
+    clone.load_state_dict(model.state_dict())
+    clone.eval()
+    with torch.no_grad():
+        after = clone(x)
+    assert torch.allclose(before, after, atol=1e-6)
