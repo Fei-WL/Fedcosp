@@ -83,7 +83,7 @@
     "rounds": 100,
     "local_epochs": 1,
     "optimizer": "adamw",
-    "learning_rate": 0.001,
+    "learning_rate": 0.0003,
     "weight_decay": 0.0001,
     "max_batches": 0
   },
