@@ -175,6 +175,9 @@ class Transformer1D(nn.Module):
     The signal is tokenized with a strided Conv1d patch embedder, a learned
     CLS token is prepended, and a standard pre-LN TransformerEncoder is used.
     Contract: ``[B, L, C] -> [B, out_dim]``.
+
+    ``width`` is accepted for compatibility with the common backbone factory
+    but is intentionally unused; capacity is controlled by ``d_model``.
     """
 
     def __init__(self, in_channels=1, width=24, out_dim=128, dropout=0.0,

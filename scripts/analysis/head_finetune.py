@@ -22,6 +22,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, REPO)
 from data_provider.federated_data import load_config
 from v2.pipeline import build_experiment, load_state
+from scripts.analysis.backbone_eval import (check_backbone_coverage, check_backbone_load,
+                                            restore_backbone)
 
 GROUPS = {"CWRU": ["Client1", "Client2", "Client3", "Client4"],
           "SEU": ["Client5", "Client6"],
@@ -130,6 +132,8 @@ def main():
     ap.add_argument("--use-saved-protos", action="store_true",
                     help="原型基线：使用 best.pt 中保存的服务器原型作为 donor（与主表口径一致）")
     ap.add_argument("--seed", type=int, default=1234)
+    ap.add_argument("--backbone", default=None,
+                    help="override/restore backbone; default reads run_dir/summary.json")
     args = ap.parse_args()
 
     random.seed(args.seed)
@@ -138,6 +142,7 @@ def main():
     torch.cuda.manual_seed_all(args.seed)
 
     cfg = load_config(args.config)
+    restore_backbone(cfg, args.run_dir, override=args.backbone)
     global device
     device = torch.device(args.device if args.device != "auto"
                           else ("cuda" if torch.cuda.is_available() else "cpu"))
@@ -153,7 +158,9 @@ def main():
     for cid in sorted(loaders):
         m = client_models[cid].to(device)
         st = ckpt["clients"][cid]
-        load_state(m, st["shared"]); load_state(m, st["private"])
+        check_backbone_coverage(m, st["shared"])
+        check_backbone_load(load_state(m, st["shared"]))
+        check_backbone_load(load_state(m, st["private"]))
         models[cid] = m
 
     before_data, after_data = {}, {}

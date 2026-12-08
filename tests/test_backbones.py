@@ -48,3 +48,33 @@ def test_unknown_backbone_raises():
         assert "未知骨干" in str(exc)
     else:
         raise AssertionError("unknown backbone must raise")
+
+def test_restore_backbone_from_summary(tmp_path):
+    import json
+    from scripts.analysis.backbone_eval import restore_backbone
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "summary.json").write_text(json.dumps({
+        "backbone": "resnet1d",
+        "backbone_params": {"backbone_out_dim": 64},
+        "backbone_effective": {"kwargs": {"width": 16, "blocks": [1, 1, 1, 1]}},
+    }), encoding="utf-8")
+    cfg = {"model": {"backbone": "smallcnn", "params": {}}}
+    restore_backbone(cfg, str(run_dir))
+    assert cfg["model"]["backbone"] == "resnet1d"
+    assert cfg["model"]["params"]["backbone_out_dim"] == 64
+    assert cfg["model"]["params"]["backbone_kwargs"]["width"] == 16
+
+
+def test_backbone_load_mismatch_is_not_silent():
+    from scripts.analysis.backbone_eval import check_backbone_load
+    from v2.pipeline import load_state
+    from v2.backbones import ResNet1D, SmallCNN1D
+    src = ResNet1D(width=8, out_dim=32, blocks=(1, 1, 1, 1))
+    dst = SmallCNN1D(width=8, out_dim=32)
+    try:
+        result = load_state(dst, src.state_dict())
+        check_backbone_load(result)
+    except RuntimeError:
+        return
+    raise AssertionError("mismatched backbone must raise")

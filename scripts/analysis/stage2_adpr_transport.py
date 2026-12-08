@@ -23,6 +23,8 @@ from scripts.analysis import head_finetune as hf  # noqa: E402
 from scripts.analysis import stage2_transport as s2  # noqa: E402
 from scripts.analysis.head_finetune import embed, macro  # noqa: E402
 from v2.pipeline import build_experiment, load_state  # noqa: E402
+from scripts.analysis.backbone_eval import (check_backbone_coverage, check_backbone_load,
+                                            restore_backbone)  # noqa: E402
 
 GROUPS = {"CWRU": ["Client1", "Client2", "Client3", "Client4"],
           "SEU": ["Client5", "Client6"],
@@ -54,6 +56,8 @@ def main():
     ap.add_argument("--head-seed", type=int, default=None)
     ap.add_argument("--transport-seed", type=int, default=None)
     ap.add_argument("--base", default="peer", choices=["peer", "saved"])
+    ap.add_argument("--backbone", default=None,
+                    help="override/restore backbone; default reads run_dir/summary.json")
     ap.add_argument("--epochs", type=int, default=150)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--fpr", type=float, default=0.95)
@@ -68,6 +72,7 @@ def main():
                       else args.transport_seed)
     s2.set_seed(head_seed)
     cfg = load_config(args.config)
+    restore_backbone(cfg, args.run_dir, override=args.backbone)
     device = torch.device(args.device)
     hf.device = device
     loaders, client_models, device, _ = build_experiment(
@@ -81,7 +86,10 @@ def main():
     for cid in sorted(loaders):
         m = client_models[cid]
         st = ckpt["clients"][cid]
-        load_state(m, st["shared"]); load_state(m, st["private"]); m.to(device)
+        check_backbone_coverage(m, st["shared"])
+        check_backbone_load(load_state(m, st["shared"]))
+        check_backbone_load(load_state(m, st["private"]))
+        m.to(device)
         ftr, ytr, ltr = embed(m, loaders[cid]["train"])
         fva, yva, lva = embed(m, loaders[cid]["val"])
         fte, yte, lte = embed(m, loaders[cid]["test"])
@@ -306,6 +314,7 @@ def main():
                               for s in ["CWRU", "SEU", "SDUST", "HUST"]},
     }
     result = {"setting": args.setting, "run_dir": args.run_dir,
+              "backbone": cfg.get("model", {}).get("backbone"),
               "transport": args.transport, "fpr": args.fpr,
               "analysis_seed": args.analysis_seed, "base": args.base,
               "transport_config": transport_config,

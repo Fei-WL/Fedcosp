@@ -34,6 +34,8 @@ from data_provider.federated_dataset import load_client_desc  # noqa: E402
 from federated.metrics import multiclass_metrics  # noqa: E402
 from scripts.analysis import stage1_unified_head as s1  # noqa: E402
 from v2.pipeline import build_experiment, load_state  # noqa: E402
+from scripts.analysis.backbone_eval import (check_backbone_coverage, check_backbone_load,
+                                            restore_backbone)  # noqa: E402
 
 GROUPS = {"CWRU": ["Client1", "Client2", "Client3", "Client4"],
           "SEU": ["Client5", "Client6"],
@@ -425,6 +427,8 @@ def main():
     ap.add_argument("--transport-wd", type=float, default=1e-2)
     ap.add_argument("--transport-rank", type=int, default=16)
     ap.add_argument("--analysis-seed", type=int, default=1234)
+    ap.add_argument("--backbone", default=None,
+                    help="override/restore backbone; default reads run_dir/summary.json")
     ap.add_argument("--epochs", type=int, default=200)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--gamma", type=float, default=0.3)
@@ -436,6 +440,7 @@ def main():
 
     set_seed(args.analysis_seed)
     cfg = load_config(args.config)
+    restore_backbone(cfg, args.run_dir, override=args.backbone)
     device = torch.device(args.device)
     loaders, client_models, device, _ = build_experiment(cfg, setting=args.setting,
                                                         device_spec=str(device))
@@ -446,7 +451,10 @@ def main():
     for cid in sorted(loaders):
         m = client_models[cid]
         st = ckpt["clients"][cid]
-        load_state(m, st["shared"]); load_state(m, st["private"]); m.to(device)
+        check_backbone_coverage(m, st["shared"])
+        check_backbone_load(load_state(m, st["shared"]))
+        check_backbone_load(load_state(m, st["private"]))
+        m.to(device)
         for p in m.parameters():
             p.requires_grad = False
         ftr, ytr = s1.extract(m, loaders[cid]["train"], device)

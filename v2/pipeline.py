@@ -42,7 +42,7 @@ from data_provider.federated_dataset import load_client_desc  # noqa: E402
 from federated.aggregation import fedavg  # noqa: E402
 from federated.metrics import (aggregate_client_metrics, binary_metrics,  # noqa: E402
                                multiclass_metrics, per_client_key)
-from v2.backbones import build_backbone, convert_norm  # noqa: E402
+from v2.backbones import build_backbone, convert_norm, count_parameters  # noqa: E402
 from v2.model import FedCoSPNet  # noqa: E402
 from v2.proto_module import (PrototypeBank, check_stat, class_means,  # noqa: E402
                              prototype_contrastive_loss, slot_stats_from_directions,
@@ -102,8 +102,11 @@ def split_state(model):
 
 
 def load_state(model, state):
-    """只写入给定的键，其它键保持不动（用于只下发共享状态）。"""
-    model.load_state_dict(state, strict=False)
+    """只写入给定的键，其它键保持不动（用于只下发共享状态）。
+
+    返回 ``_IncompatibleKeys``，调用方可据此检查 backbone 是否匹配。
+    """
+    return model.load_state_dict(state, strict=False)
 
 
 def _shared_names(model):
@@ -1271,17 +1274,32 @@ def build_experiment(cfg, base_dir=None, setting=None, clients=None, device_spec
     params = dict(model_cfg.get("params", {}))
     out_dim = int(params.get("backbone_out_dim", 128))
 
+    backbone_name = str(model_cfg.get("backbone", "smallcnn")).strip().lower()
+    if hetero and backbone_name != "smallcnn":
+        raise NotImplementedError(
+            "hetero mode currently only supports smallcnn, got %r" % backbone_name)
+
+    last_kwargs = {}
+
     def _make_backbone(position):
         if hetero:
             spec = dict(HETERO_BACKBONES[position % len(HETERO_BACKBONES)])
-            return build_backbone(model_cfg.get("backbone", "smallcnn"), out_dim=out_dim,
-                                  dropout=float(params.get("backbone_dropout", 0.0)), **spec)
-        return build_backbone(
-            model_cfg.get("backbone", "smallcnn"),
-            width=int(params.get("width", 24)), out_dim=out_dim,
-            dropout=float(params.get("backbone_dropout", 0.0)))
+            kwargs = dict(spec)
+        else:
+            kwargs = dict(params.get("backbone_kwargs", {}))
+            kwargs.setdefault("width", int(params.get("width", 24)))
+        kwargs.setdefault("out_dim", out_dim)
+        kwargs.setdefault("dropout", float(params.get("backbone_dropout", 0.0)))
+        last_kwargs.clear(); last_kwargs.update(kwargs)
+        return build_backbone(backbone_name, **kwargs)
 
     backbone = _make_backbone(0)
+    resolved_backbone = {
+        "name": backbone_name,
+        "kwargs": dict(last_kwargs),
+        "param_count": int(count_parameters(backbone)),
+    }
+    cfg.setdefault("model", {})["backbone_effective"] = resolved_backbone
     with torch.no_grad():
         backbone_dim = int(backbone(torch.zeros(2, first.sequence_length,
                                                 first.num_features)).shape[1])
@@ -1396,10 +1414,10 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
             ema=float(motif_cfg.get("ema", 0.9)))
     shared_state, private_state = split_state(first_client.model)
     log("=" * 78)
-    log("v2 联邦：mode=%s  客户端=%d  骨干=%s(width=%s, out=%s)"
-        % (mode, len(client_objs), cfg.get("model", {}).get("backbone", "smallcnn"),
-           cfg.get("model", {}).get("params", {}).get("width", 24),
-           cfg.get("model", {}).get("params", {}).get("backbone_out_dim", 128)))
+    bb = cfg.get("model", {}).get("backbone_effective") or {}
+    log("v2 联邦：mode=%s  客户端=%d  骨干=%s(kwargs=%s, params=%s)"
+        % (mode, len(client_objs), bb.get("name"),
+           bb.get("kwargs"), bb.get("param_count")))
     log("数据：%s" % resolve_setting_dir(cfg, base_dir=base_dir, setting=setting))
     log("每客户端 TRAIN 样本：%s" % ", ".join("%s=%d" % (cid, client_objs[cid].num_examples)
                                             for cid in sorted(client_objs)))
@@ -1472,6 +1490,7 @@ def run(cfg, mode, device_spec="auto", base_dir=None, setting=None, clients=None
         "setting": cfg.get("dataset", {}).get("setting"),
         "backbone": cfg.get("model", {}).get("backbone"),
         "backbone_params": dict(cfg.get("model", {}).get("params", {})),
+        "backbone_effective": cfg.get("model", {}).get("backbone_effective"),
     }
     summary["config_effective"] = effective
     summary["meta"] = {"mode": mode, "device": str(device), "shared_dim": shared_dim,
