@@ -30,6 +30,8 @@ from data_provider.federated_dataset import load_client_desc  # noqa: E402
 from v2.motif_module import (PersistentMotifBank, ot_cost, sinkhorn_with_dustbin,
                              two_level_decompose, unit_rows)
 from v2.pipeline import build_experiment, load_state  # noqa: E402
+from scripts.analysis.backbone_eval import (check_backbone_coverage, check_backbone_load,
+                                            restore_backbone)  # noqa: E402
 
 
 def macro_f1(y, pred, classes):
@@ -102,6 +104,8 @@ def main():
     ap.add_argument("--run-dir", required=True)
     ap.add_argument("--out", default=None)
     ap.add_argument("--device", default="auto")
+    ap.add_argument("--backbone", default=None,
+                    help="override/restore backbone; default reads run_dir/summary.json")
     ap.add_argument("--col-ratio", type=float, default=0.3)
     ap.add_argument("--eps", type=float, default=0.03)
     ap.add_argument("--top-k", type=int, default=2)
@@ -117,6 +121,7 @@ def main():
     cfg = load_config(args.config)
     device = torch.device(args.device if args.device != "auto"
                           else ("cuda" if torch.cuda.is_available() else "cpu"))
+    restore_backbone(cfg, args.run_dir, override=args.backbone)
     loaders, client_models, device, shared_dim = build_experiment(
         cfg, setting=args.setting, device_spec=str(device))
     ckpt = torch.load(os.path.join(args.run_dir, "best.pt"), map_location="cpu",
@@ -145,8 +150,9 @@ def main():
     for cid in sorted(loaders):
         model = client_models[cid].to(device)
         st = ckpt["clients"][cid]
-        load_state(model, st["shared"])
-        load_state(model, st["private"])
+        check_backbone_coverage(model, st["shared"], st["private"])
+        check_backbone_load(load_state(model, st["shared"]))
+        check_backbone_load(load_state(model, st["private"]))
         desc = load_client_desc(os.path.dirname(loaders[cid]["train"].dataset.inputs_path))
         K = len(desc["class_names"])
         ftr, ytr = embed_only(model, loaders[cid]["train"], device)

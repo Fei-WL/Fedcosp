@@ -158,7 +158,7 @@ def main():
     for cid in sorted(loaders):
         m = client_models[cid].to(device)
         st = ckpt["clients"][cid]
-        check_backbone_coverage(m, st["shared"])
+        check_backbone_coverage(m, st["shared"], st["private"])
         check_backbone_load(load_state(m, st["shared"]))
         check_backbone_load(load_state(m, st["private"]))
         models[cid] = m

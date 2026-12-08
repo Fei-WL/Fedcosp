@@ -78,3 +78,32 @@ def test_backbone_load_mismatch_is_not_silent():
     except RuntimeError:
         return
     raise AssertionError("mismatched backbone must raise")
+
+def test_restore_backbone_from_nested_effective(tmp_path):
+    import json
+    from scripts.analysis.backbone_eval import restore_backbone
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "summary.json").write_text(json.dumps({
+        "config_effective": {
+            "backbone": "transformer1d",
+            "backbone_params": {"backbone_out_dim": 32},
+            "backbone_effective": {"kwargs": {"d_model": 64, "nhead": 4}},
+        }
+    }), encoding="utf-8")
+    cfg = {"model": {"backbone": "smallcnn", "params": {}}}
+    restore_backbone(cfg, str(run_dir))
+    assert cfg["model"]["backbone"] == "transformer1d"
+    assert cfg["model"]["params"]["backbone_out_dim"] == 32
+    assert cfg["model"]["params"]["backbone_kwargs"]["d_model"] == 64
+
+
+def test_backbone_coverage_checks_shared_and_private():
+    from scripts.analysis.backbone_eval import check_backbone_coverage
+    from v2.backbones import SmallCNN1D
+    model = SmallCNN1D(width=8, out_dim=32)
+    state = model.state_dict()
+    # Simulate BN buffers in the private slice and weights in shared.
+    shared = {k: v for k, v in state.items() if not k.endswith("running_mean")}
+    private = {k: v for k, v in state.items() if k.endswith("running_mean")}
+    check_backbone_coverage(model, shared, private)
