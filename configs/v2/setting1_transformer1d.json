@@ -13,7 +13,6 @@
   "model": {
     "backbone": "transformer1d",
     "params": {
-      "width": 24,
       "backbone_out_dim": 128,
       "shared_dim": 128,
       "private_dim": 128,
