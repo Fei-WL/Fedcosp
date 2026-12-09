@@ -177,8 +177,15 @@ class ResNet1D(nn.Module):
 class Transformer1D(nn.Module):
     """Small patch-based 1D Transformer encoder.
 
-    The signal is tokenized with a strided Conv1d patch embedder, a learned
-    CLS token is prepended, and a standard pre-LN TransformerEncoder is used.
+    The signal is tokenized with a strided Conv1d patch embedder and a
+    standard pre-LN TransformerEncoder is used.  For 1D vibration signals we
+    use mean pooling over patch tokens instead of a CLS token: the signal is
+    approximately stationary/phase-insensitive, and CLS + absolute position
+    embeddings tend to overfit small client datasets.
+
+    Only fixed-length, unpadded inputs are supported (the data protocol uses
+    fixed 1024-point windows).
+
     Contract: ``[B, L, C] -> [B, out_dim]``.
 
     ``width`` is accepted for compatibility with the common backbone factory
@@ -199,7 +206,7 @@ class Transformer1D(nn.Module):
             "d_model": d_model, "nhead": nhead, "num_layers": int(num_layers),
             "dim_feedforward": int(dim_feedforward), "patch_size": int(patch_size),
             "patch_stride": int(patch_stride), "max_patches": int(max_patches),
-            "out_dim": self.out_dim, "dropout": float(dropout),
+            "pooling": "mean", "out_dim": self.out_dim, "dropout": float(dropout),
         }
         self.patch_size = int(patch_size)
         self.patch_stride = int(patch_stride)
@@ -207,15 +214,14 @@ class Transformer1D(nn.Module):
         self.patch_embed = nn.Conv1d(self.in_channels, d_model,
                                      kernel_size=self.patch_size,
                                      stride=self.patch_stride)
-        self.cls_token = nn.Parameter(torch.zeros(1, 1, d_model))
-        self.pos_embed = nn.Parameter(torch.zeros(1, self.max_patches + 1, d_model))
-        nn.init.trunc_normal_(self.cls_token, std=0.02)
+        self.pos_embed = nn.Parameter(torch.zeros(1, self.max_patches, d_model))
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
         layer = nn.TransformerEncoderLayer(
             d_model=d_model, nhead=nhead, dim_feedforward=int(dim_feedforward),
             dropout=float(dropout), activation="gelu", batch_first=True,
             norm_first=True)
-        self.encoder = nn.TransformerEncoder(layer, num_layers=int(num_layers))
+        self.encoder = nn.TransformerEncoder(
+            layer, num_layers=int(num_layers), enable_nested_tensor=False)
         self.norm = nn.LayerNorm(d_model)
         self.project = nn.Sequential(
             nn.Dropout(p=float(dropout)),
@@ -229,14 +235,12 @@ class Transformer1D(nn.Module):
         x = self.patch_embed(x)                       # [B, d_model, N]
         x = x.transpose(1, 2).contiguous()             # [B, N, d_model]
         n = x.shape[1]
-        if n + 1 > self.pos_embed.shape[1]:
+        if n > self.pos_embed.shape[1]:
             raise ValueError("sequence too long: %d patches > max_patches=%d"
                              % (n, self.max_patches))
-        cls = self.cls_token.expand(x.shape[0], -1, -1)
-        x = torch.cat([cls, x], dim=1)
-        x = x + self.pos_embed[:, :n + 1]
+        x = x + self.pos_embed[:, :n]
         x = self.encoder(x)
-        x = self.norm(x[:, 0])
+        x = self.norm(x.mean(dim=1))
         return self.project(x)
 
 

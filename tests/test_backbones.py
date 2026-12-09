@@ -160,3 +160,24 @@ def test_resnet_checkpoint_roundtrip():
     with torch.no_grad():
         after = clone(x)
     assert torch.allclose(before, after, atol=1e-6)
+
+def test_transformer_uses_mean_pooling_not_cls():
+    model = Transformer1D(in_channels=1, out_dim=16, d_model=32, nhead=4,
+                          num_layers=1, dim_feedforward=64,
+                          patch_size=16, patch_stride=8)
+    assert not hasattr(model, "cls_token")
+    assert model.backbone_kwargs["pooling"] == "mean"
+    y = model(torch.randn(2, 512, 1))
+    assert y.shape == (2, 16)
+
+
+def test_transformer_rejects_too_many_patches():
+    model = Transformer1D(in_channels=1, out_dim=16, d_model=32, nhead=4,
+                          num_layers=1, dim_feedforward=64,
+                          patch_size=16, patch_stride=8, max_patches=8)
+    try:
+        model(torch.randn(2, 1024, 1))
+    except ValueError as exc:
+        assert "max_patches" in str(exc)
+    else:
+        raise AssertionError("too many patches must raise")
