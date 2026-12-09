@@ -181,3 +181,15 @@ def test_transformer_rejects_too_many_patches():
         assert "max_patches" in str(exc)
     else:
         raise AssertionError("too many patches must raise")
+
+def test_transformer_pooling_argument_is_validated():
+    model = Transformer1D(in_channels=1, out_dim=16, d_model=32, nhead=4,
+                          num_layers=1, dim_feedforward=64, pooling="mean")
+    assert model(torch.randn(2, 256, 1)).shape == (2, 16)
+    try:
+        Transformer1D(in_channels=1, out_dim=16, d_model=32, nhead=4,
+                      num_layers=1, dim_feedforward=64, pooling="cls")
+    except ValueError as exc:
+        assert "pooling='mean'" in str(exc)
+    else:
+        raise AssertionError("unsupported pooling must raise")

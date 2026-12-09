@@ -194,8 +194,11 @@ class Transformer1D(nn.Module):
 
     def __init__(self, in_channels=1, width=24, out_dim=128, dropout=0.0,
                  d_model=128, nhead=4, num_layers=2, dim_feedforward=256,
-                 patch_size=16, patch_stride=8, max_patches=512):
+                 patch_size=16, patch_stride=8, max_patches=512, pooling="mean"):
         super(Transformer1D, self).__init__()
+        if str(pooling).lower() != "mean":
+            raise ValueError("Transformer1D only supports pooling='mean', got %r"
+                             % (pooling,))
         d_model = int(d_model)
         nhead = int(nhead)
         if d_model % nhead != 0:
