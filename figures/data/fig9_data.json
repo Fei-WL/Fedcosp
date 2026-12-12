@@ -1,0 +1,222 @@
+{
+  "figure": "fig9_cost",
+  "metadata": {
+    "seed": 1,
+    "mask": "M",
+    "device": "cuda:0",
+    "prototype_dim": 128,
+    "num_clients": 14,
+    "num_missing_episodes": 25,
+    "num_donor_pairs": 66
+  },
+  "communication": {
+    "bytes_per_client": 3693.714285714286,
+    "bytes_per_client_by_id": {
+      "Client1": 2048,
+      "Client10": 4608,
+      "Client11": 4608,
+      "Client12": 4608,
+      "Client13": 4608,
+      "Client14": 4608,
+      "Client2": 2048,
+      "Client3": 2048,
+      "Client4": 2048,
+      "Client5": 2560,
+      "Client6": 2560,
+      "Client7": 5120,
+      "Client8": 5120,
+      "Client9": 5120
+    },
+    "classes_by_client": {
+      "Client1": 4,
+      "Client10": 9,
+      "Client11": 9,
+      "Client12": 9,
+      "Client13": 9,
+      "Client14": 9,
+      "Client2": 4,
+      "Client3": 4,
+      "Client4": 4,
+      "Client5": 5,
+      "Client6": 5,
+      "Client7": 10,
+      "Client8": 10,
+      "Client9": 10
+    },
+    "total_bytes": 51712,
+    "per_class_bytes": 512
+  },
+  "server": {
+    "svd_ms_mean": 3.4655883131605205,
+    "svd_ms_p95": 4.005255913734436,
+    "svd_ms_total": 2287.2882866859436,
+    "transport_total_ms": 228.72882866859436,
+    "pairs_per_episode": [
+      {
+        "client": "Client1",
+        "class": 1,
+        "pairs": 2,
+        "transport_ms": 10.273481416702271
+      },
+      {
+        "client": "Client10",
+        "class": 4,
+        "pairs": 4,
+        "transport_ms": 15.960233664512632
+      },
+      {
+        "client": "Client10",
+        "class": 8,
+        "pairs": 4,
+        "transport_ms": 15.02231044769287
+      },
+      {
+        "client": "Client11",
+        "class": 1,
+        "pairs": 3,
+        "transport_ms": 10.88731517791748
+      },
+      {
+        "client": "Client11",
+        "class": 7,
+        "pairs": 4,
+        "transport_ms": 14.104240036010742
+      },
+      {
+        "client": "Client12",
+        "class": 2,
+        "pairs": 3,
+        "transport_ms": 10.388646388053894
+      },
+      {
+        "client": "Client12",
+        "class": 3,
+        "pairs": 4,
+        "transport_ms": 13.629481530189514
+      },
+      {
+        "client": "Client13",
+        "class": 1,
+        "pairs": 3,
+        "transport_ms": 10.029321575164794
+      },
+      {
+        "client": "Client13",
+        "class": 6,
+        "pairs": 4,
+        "transport_ms": 13.459523177146911
+      },
+      {
+        "client": "Client14",
+        "class": 2,
+        "pairs": 3,
+        "transport_ms": 10.104732871055603
+      },
+      {
+        "client": "Client14",
+        "class": 5,
+        "pairs": 4,
+        "transport_ms": 13.547660779953002
+      },
+      {
+        "client": "Client2",
+        "class": 1,
+        "pairs": 2,
+        "transport_ms": 6.110550403594971
+      },
+      {
+        "client": "Client3",
+        "class": 3,
+        "pairs": 3,
+        "transport_ms": 9.350547170639038
+      },
+      {
+        "client": "Client4",
+        "class": 2,
+        "pairs": 3,
+        "transport_ms": 8.839596796035767
+      },
+      {
+        "client": "Client5",
+        "class": 2,
+        "pairs": 1,
+        "transport_ms": 3.1689055919647218
+      },
+      {
+        "client": "Client6",
+        "class": 1,
+        "pairs": 1,
+        "transport_ms": 3.2079552173614503
+      },
+      {
+        "client": "Client7",
+        "class": 2,
+        "pairs": 2,
+        "transport_ms": 6.844659209251404
+      },
+      {
+        "client": "Client7",
+        "class": 4,
+        "pairs": 2,
+        "transport_ms": 6.855120015144348
+      },
+      {
+        "client": "Client7",
+        "class": 6,
+        "pairs": 2,
+        "transport_ms": 6.839779186248779
+      },
+      {
+        "client": "Client8",
+        "class": 1,
+        "pairs": 2,
+        "transport_ms": 6.597017598152161
+      },
+      {
+        "client": "Client8",
+        "class": 3,
+        "pairs": 2,
+        "transport_ms": 6.599219226837159
+      },
+      {
+        "client": "Client8",
+        "class": 9,
+        "pairs": 2,
+        "transport_ms": 6.610099196434021
+      },
+      {
+        "client": "Client9",
+        "class": 5,
+        "pairs": 2,
+        "transport_ms": 6.771836805343629
+      },
+      {
+        "client": "Client9",
+        "class": 7,
+        "pairs": 2,
+        "transport_ms": 6.754569578170777
+      },
+      {
+        "client": "Client9",
+        "class": 8,
+        "pairs": 2,
+        "transport_ms": 6.772025609016419
+      }
+    ]
+  },
+  "inference": {
+    "prototype_matching_ms_per_batch64": 0.10951711937785148,
+    "prototype_matching_us_per_sample": 1.7112049902789295
+  },
+  "fl_round": {
+    "seconds_mean": 7.0,
+    "rounds_parsed": 1,
+    "source": "explicit one-round measurement"
+  },
+  "relative": {
+    "server_transport_over_one_fl_round": 0.032675546952656336
+  },
+  "sources": {
+    "run_dir": "outputs/v2/rebuild_20261205_fedsc_gbn/fedsc_gbn_M_s1"
+  }
+}
