@@ -32,10 +32,13 @@ SPLITS = ("TRAIN", "VAL", "TEST")
 
 # 每组配置：隐藏数 h（每客户端）、donor 下限 d_min
 GROUP_CONFIG = {
+    3: {"name": "HUST_gearbox", "h": 1, "d_min": 2},
     4: {"name": "CWRU", "h": 1, "d_min": 2},
     5: {"name": "SEU", "h": 1, "d_min": 1},
+    7: {"name": "SDUST_gearbox", "h": 2, "d_min": 2},
     9: {"name": "HUST", "h": 2, "d_min": 2},
     10: {"name": "SDUST", "h": 3, "d_min": 2},
+    13: {"name": "PHM_gearbox", "h": 3, "d_min": 2},
 }
 
 

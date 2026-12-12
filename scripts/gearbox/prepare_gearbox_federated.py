@@ -275,7 +275,32 @@ ENUMERATORS = {
 # client assembly
 # ---------------------------------------------------------------------------
 
-def build_client(client_id, class_names, items, cfg, rng):
+def validate_signal(signal, source):
+    if signal.size == 0:
+        raise ValueError("empty signal: %s" % source)
+    if not np.all(np.isfinite(signal)):
+        raise ValueError("NaN/Inf in raw signal: %s" % source)
+
+
+def validate_config(cfg):
+    for key in ("seq_len", "stride", "train_ratio", "val_ratio", "test_ratio"):
+        if key not in cfg:
+            raise KeyError("config missing %s" % key)
+    if int(cfg["seq_len"]) <= 0:
+        raise ValueError("seq_len must be positive")
+    if not (0.0 < float(cfg["stride"]) <= 1.0):
+        raise ValueError("stride must be in (0, 1]")
+    total = float(cfg["train_ratio"]) + float(cfg["val_ratio"]) + float(cfg["test_ratio"])
+    if abs(total - 1.0) > 1e-6:
+        raise ValueError("split ratios must sum to 1, got %.12f" % total)
+    for name in ("train_ratio", "val_ratio", "test_ratio"):
+        if float(cfg[name]) <= 0:
+            raise ValueError("%s must be positive" % name)
+    if int(cfg["target_freq"]) <= 0:
+        raise ValueError("target_freq must be positive")
+
+
+def build_client(client_id, class_names, items, cfg, dataset_cfg, rng):
     seen = {s: {"inputs": [], "labels": [], "ids": []} for s in SPLITS}
     class_files = {name: [] for name in class_names}
     source_ids = {}
@@ -285,10 +310,14 @@ def build_client(client_id, class_names, items, cfg, rng):
         if cls not in class_index:
             raise ValueError("unknown class %r for client %s" % (cls, client_id))
         label = class_index[cls]
-        signal = item["read"](item["path"], cfg["channel"])
-        signal = resample_signal(signal, cfg["orig_freq"], cfg["target_freq"])
+        signal = item["read"](item["path"], dataset_cfg["channel"])
+        validate_signal(signal, item["source"])
+        # Split in the ORIGINAL time domain first.  Resampling each split
+        # separately prevents the polyphase filter from using samples that
+        # belong to the neighboring split.
         chunks = chronological_split(signal, cfg["train_ratio"], cfg["val_ratio"])
         for split, chunk in zip(SPLITS, chunks):
+            chunk = resample_signal(chunk, dataset_cfg["orig_freq"], cfg["target_freq"])
             windows = make_windows(chunk, cfg["seq_len"], cfg["stride"])
             if windows.shape[0] == 0:
                 raise ValueError("zero windows: client=%s file=%s split=%s" % (
@@ -318,22 +347,28 @@ def build_client(client_id, class_names, items, cfg, rng):
 
     # Match the bearing protocol: fit StandardScaler on TRAIN only, then apply
     # the same scaler to VAL/TEST.  Never fit on VAL/TEST.
+    scaler_stats = None
     if cfg["normalize"]:
         scaler = StandardScaler()
         scaler.fit(result["TRAIN"][0].squeeze(-1))
+        scaler_stats = {
+            "mean": scaler.mean_.astype(np.float64).tolist(),
+            "scale": scaler.scale_.astype(np.float64).tolist(),
+        }
         for split in SPLITS:
             inputs, labels, ids = result[split]
             inputs = np.expand_dims(scaler.transform(inputs.squeeze(-1)), axis=-1)
             result[split] = (inputs.astype(np.float64), labels, ids)
-    return result, counts_before, counts_after, class_files, source_ids
+    return result, counts_before, counts_after, class_files, source_ids, scaler_stats
 
 
 # ---------------------------------------------------------------------------
 # saving
 # ---------------------------------------------------------------------------
 
-def save_client(out_dir, client_id, result, class_names, cfg, dataset_cfg,
-                counts_before, counts_after, class_files, source_ids):
+def save_client(out_dir, client_id, raw_client_name, source_group, result,
+                class_names, cfg, dataset_cfg, counts_before, counts_after,
+                class_files, source_ids, scaler_stats):
     os.makedirs(out_dir, exist_ok=True)
     for split in SPLITS:
         inputs, labels, ids = result[split]
@@ -343,9 +378,12 @@ def save_client(out_dir, client_id, result, class_names, cfg, dataset_cfg,
 
     desc = {
         "name": client_id,
+        "source_group": source_group,
+        "raw_client_name": raw_client_name,
         "dataset": dataset_cfg["dataset_name"],
-        "task": "gearbox_" + client_id,
+        "task": "gearbox_" + raw_client_name,
         "class_names": class_names,
+        "normal_local_index": 0,
         "seen_class_ids": list(range(len(class_names))),
         "equal_length": True,
         "seq_len": int(cfg["seq_len"]),
@@ -367,8 +405,9 @@ def save_client(out_dir, client_id, result, class_names, cfg, dataset_cfg,
         },
         "normalize": cfg["normalize"],
         "normalization": "StandardScaler fitted on TRAIN_inputs.squeeze(-1)",
+        "scaler": scaler_stats,
         "sampling_rate_tag": cfg["target_freq"],
-        "channel": cfg["channel"],
+        "channel": dataset_cfg["channel"],
         "balance": cfg["balance"],
         "class_files": class_files,
         "source_ids": source_ids,
@@ -407,6 +446,7 @@ def main():
     for name in requested:
         if name not in cfg["datasets"]:
             raise ValueError("dataset %s not in config" % name)
+    validate_config(cfg)
 
     if args.execute:
         root = cfg["output_root"]
@@ -416,18 +456,34 @@ def main():
     else:
         print("[DRY RUN] no files will be written")
 
-    manifest = {
-        "protocol": {
-            "seq_len": cfg["seq_len"],
-            "stride": cfg["stride"],
-            "split": [cfg["train_ratio"], cfg["val_ratio"], cfg["test_ratio"]],
-            "target_freq": cfg["target_freq"],
-            "snr_train": cfg["snr_train"],
-            "normalize": cfg["normalize"],
-            "balance": cfg["balance"],
-        },
-        "datasets": {},
+    # Stable flat ClientN ids over the FULL config, so a partial run
+    # (--datasets HUST) keeps the same ClientN as a full run.
+    all_pairs = []
+    for ds_name, ds_cfg in cfg["datasets"].items():
+        for raw_name in ds_cfg["clients"]:
+            all_pairs.append((ds_name, raw_name))
+    client_id_map = {"%s/%s" % pair: "Client%d" % (i + 1)
+                     for i, pair in enumerate(all_pairs)}
+
+    manifest_path = os.path.join(cfg["output_root"], "manifest.json")
+    if args.execute and os.path.isfile(manifest_path):
+        with open(manifest_path, encoding="utf-8") as f:
+            manifest = json.load(f)
+    else:
+        manifest = {"datasets": {}}
+    manifest["protocol"] = {
+        "seq_len": cfg["seq_len"],
+        "stride": cfg["stride"],
+        "split": [cfg["train_ratio"], cfg["val_ratio"], cfg["test_ratio"]],
+        "target_freq": cfg["target_freq"],
+        "snr_train": cfg["snr_train"],
+        "snr_range": cfg["snr_range"],
+        "snr_p": cfg["snr_p"],
+        "normalize": cfg["normalize"],
+        "balance": cfg["balance"],
+        "seed": cfg["seed"],
     }
+    manifest["client_id_map"] = client_id_map
 
     for dataset_name in requested:
         dcfg = cfg["datasets"][dataset_name]
@@ -435,42 +491,49 @@ def main():
         # deterministic ordering by client/class/source
         items_all.sort(key=lambda x: (x["client"], x["class"], x["source"]))
         clients = list(dcfg["clients"].keys())
-        class_names = list(dcfg["classes"].values())
+        class_names = list(dict.fromkeys(dcfg["classes"].values()))
         print("=" * 80)
         print("%s: %d raw files, %d clients, %d classes" % (
             dataset_name, len(items_all), len(clients), len(class_names)))
 
-        ds_manifest = {"clients": {}, "raw_files": len(items_all)}
+        ds_manifest = {"clients": {}, "raw_files": len(items_all),
+                       "taxonomy_mode": dcfg.get("taxonomy_mode", "default")}
         for cid in clients:
             client_items = [x for x in items_all if x["client"] == cid]
             if not client_items:
                 raise ValueError("client %s has no files" % cid)
-            print("  %-16s raw files=%d" % (cid, len(client_items)))
-            ds_manifest["clients"][cid] = {"raw_files": len(client_items)}
+            global_id = client_id_map["%s/%s" % (dataset_name, cid)]
+            print("  %-16s -> %-8s raw files=%d" % (cid, global_id, len(client_items)))
+            ds_manifest["clients"][global_id] = {
+                "raw_client_name": cid,
+                "raw_files": len(client_items),
+                "class_names": class_names,
+            }
             if not args.execute:
                 continue
 
             stable = int(hashlib.sha1(cid.encode("utf-8")).hexdigest()[:8], 16) % 100000
             rng = np.random.default_rng(cfg["seed"] + stable)
-            result, before, after, class_files, source_ids = build_client(
-                cid, class_names, client_items, cfg, rng)
-            out_dir = os.path.join(cfg["output_root"], dataset_name, cid)
-            save_client(out_dir, cid, result, class_names, cfg, dcfg,
-                        before, after, class_files, source_ids)
-            ds_manifest["clients"][cid].update({
+            result, before, after, class_files, source_ids, scaler_stats = build_client(
+                cid, class_names, client_items, cfg, dcfg, rng)
+            out_dir = os.path.join(cfg["output_root"], global_id)
+            save_client(out_dir, global_id, cid, dataset_name, result, class_names,
+                        cfg, dcfg, before, after, class_files, source_ids, scaler_stats)
+            ds_manifest["clients"][global_id].update({
                 "counts_before_balance": before,
                 "counts_after_balance": after,
-                "classes": class_names,
             })
             print("    -> %s" % out_dir)
 
         manifest["datasets"][dataset_name] = ds_manifest
 
     if args.execute:
-        with open(os.path.join(cfg["output_root"], "manifest.json"), "w",
-                  encoding="utf-8", newline="\n") as f:
+        # Atomic replace: never leave a half-written root manifest.
+        tmp_path = manifest_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
             json.dump(manifest, f, ensure_ascii=False, indent=2)
-        print("saved manifest:", os.path.join(cfg["output_root"], "manifest.json"))
+        os.replace(tmp_path, manifest_path)
+        print("saved manifest:", manifest_path)
     else:
         print("[DRY RUN] code path complete; no data written")
 
