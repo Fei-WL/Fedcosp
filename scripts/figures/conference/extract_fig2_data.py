@@ -32,6 +32,13 @@ def assert_complete(rows, name):
                 name, s, sorted(rows[s].keys())))
 
 
+def put_unique(rows, seed, mask, value, path, name):
+    if mask in rows.setdefault(seed, {}):
+        raise AssertionError("%s duplicate result: seed=%s mask=%s path=%s" % (
+            name, seed, mask, path))
+    rows[seed][mask] = value
+
+
 def mean(xs):
     return float(sum(xs) / len(xs))
 
@@ -53,7 +60,7 @@ def load_fedsc_per_seed():
             with open(path, encoding="utf-8") as f:
                 j = json.load(f)
             vals = {k: source_macro(j["source"], "after", k) for k in METRICS}
-            rows.setdefault(seed, {})[mask] = vals
+            put_unique(rows, seed, mask, vals, path, "fedsc")
     return rows
 
 
@@ -69,11 +76,11 @@ def load_transport(kind, roots):
             mask, seed = m.group(2), int(m.group(3))
             with open(path, encoding="utf-8") as f:
                 j = json.load(f)
-            rows.setdefault(seed, {})[mask] = {
+            put_unique(rows, seed, mask, {
                 "all": j["source_macro"],
                 "seen": j["source_macro_seen"],
                 "unseen": j["source_macro_unseen"],
-            }
+            }, path, kind)
     return rows
 
 
@@ -90,11 +97,11 @@ def load_backbone(prefix, roots):
                 mask, seed = m.group(1), int(m.group(2))
                 with open(path, encoding="utf-8") as f:
                     j = json.load(f)
-                out[kind][seed][mask] = {
+                put_unique(out[kind], seed, mask, {
                     "all": j["source_macro"],
                     "seen": j["source_macro_seen"],
                     "unseen": j["source_macro_unseen"],
-                }
+                }, path, kind)
     return out
 
 
@@ -126,6 +133,11 @@ def main():
                            ["resnet_fedsc_5seed", "resnet_remain5"])
     transformer = load_backbone("transformer1d_fedsc",
                                 ["transformer_fedsc_5seed", "transformer_remain5"])
+
+    assert_complete(resnet["donor"], "resnet donor")
+    assert_complete(resnet["procrustes"], "resnet procrustes")
+    assert_complete(transformer["donor"], "transformer donor")
+    assert_complete(transformer["procrustes"], "transformer procrustes")
 
     def backbone_payload(donor_rows, proc_rows):
         d = aggregate(donor_rows)

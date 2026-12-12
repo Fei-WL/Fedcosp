@@ -17,6 +17,22 @@ def mean(xs):
     return float(sum(xs) / len(xs))
 
 
+def assert_complete(rows, name):
+    if set(rows) != set(SEEDS):
+        raise AssertionError("%s seeds mismatch: missing=%s extra=%s" % (
+            name, sorted(set(SEEDS) - set(rows)), sorted(set(rows) - set(SEEDS))))
+    for s in SEEDS:
+        if set(rows[s]) != set(MASKS):
+            raise AssertionError("%s mask mismatch seed=%s" % (name, s))
+
+
+def put_unique(rows, seed, mask, value, path, name):
+    if mask in rows.setdefault(seed, {}):
+        raise AssertionError("%s duplicate result: seed=%s mask=%s path=%s" % (
+            name, seed, mask, path))
+    rows[seed][mask] = value
+
+
 def load_summary(path):
     with open(path, encoding="utf-8") as f:
         return json.load(f)
@@ -32,7 +48,7 @@ def transport_rows(kind, roots):
                 continue
             mask, seed = m.group(2), int(m.group(3))
             j = load_summary(path)
-            rows.setdefault(seed, {})[mask] = j
+            put_unique(rows, seed, mask, j, path, kind)
     return rows
 
 
@@ -46,7 +62,7 @@ def fedsc_rows():
                 continue
             mask, seed = m.group(1), int(m.group(2))
             j = load_summary(path)
-            rows.setdefault(seed, {})[mask] = j
+            put_unique(rows, seed, mask, j, path, "fedsc")
     return rows
 
 
@@ -81,6 +97,9 @@ def main():
     donor = transport_rows("donor", ["p1_4090", "p1_a6000"])
     proc = transport_rows("procrustes", ["p1_4090", "p1_a6000"])
     fed = fedsc_rows()
+    assert_complete(donor, "journal donor")
+    assert_complete(proc, "journal procrustes")
+    assert_complete(fed, "journal fedsc")
 
     # ---------------- Fig. 4 ----------------
     fig4 = {
@@ -159,8 +178,10 @@ def main():
                 if os.path.isfile(d) and os.path.isfile(p):
                     dm.append(load_summary(d))
                     pm.append(load_summary(p))
-            if dm and pm:
-                pairs[s] = (dm, pm)
+            if len(dm) != len(MASKS) or len(pm) != len(MASKS):
+                raise AssertionError("%s seed %s has %d donor / %d procrustes masks" % (
+                    host, s, len(dm), len(pm)))
+            pairs[s] = (dm, pm)
         return pairs
 
     def pair_payload(host):

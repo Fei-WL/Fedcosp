@@ -54,7 +54,10 @@ def load_variant(variant):
         mask, seed = m.group(1), int(m.group(2))
         with open(path, encoding="utf-8") as f:
             j = json.load(f)
-        rows.setdefault(seed, {})[mask] = {
+        if mask in rows.setdefault(seed, {}):
+            raise AssertionError("duplicate result: variant=%s seed=%s mask=%s path=%s" % (
+                variant, seed, mask, path))
+        rows[seed][mask] = {
             "all": j["source_macro"],
             "seen": j["source_macro_seen"],
             "unseen": j["source_macro_unseen"],

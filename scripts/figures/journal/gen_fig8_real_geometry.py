@@ -1,4 +1,4 @@
-"""Journal Fig. 8: PCA view of real unseen features and transported prototypes."""
+"""Journal Fig. 8: alignment-subspace view of real unseen features and prototypes."""
 import json
 import os
 
@@ -39,8 +39,8 @@ def draw_cloud(ax):
     ax.set_xlim(*xlim)
     ax.set_ylim(*ylim)
     ax.set_aspect("equal", adjustable="box")
-    ax.set_xlabel("PC1")
-    ax.set_ylabel("PC2")
+    ax.set_xlabel("Aligned subspace dim 1")
+    ax.set_ylabel("Aligned subspace dim 2")
     ax.grid(True, color=C["light_gray"], linewidth=0.5, zorder=0)
 
 
@@ -85,7 +85,7 @@ legend = [
 ]
 fig.legend(handles=legend, loc="lower center", ncol=4, frameon=False,
            bbox_to_anchor=(0.5, 0.002), columnspacing=1.15, handletextpad=0.45)
-fig.text(0.5, 0.115, "PCA is for visualization; cosine similarity is measured in the 128-D prototype space.",
+fig.text(0.5, 0.115, "2-D distances to the centroid are preserved; cosine is measured in the 128-D prototype space.",
          ha="center", va="center", fontsize=6.8, color=C["normal"])
 fig.subplots_adjust(left=0.073, right=0.995, top=0.91, bottom=0.27, wspace=0.22)
 save(fig, "fig8_real_feature_geometry")

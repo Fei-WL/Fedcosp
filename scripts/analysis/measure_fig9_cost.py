@@ -26,6 +26,10 @@ from scripts.analysis.extract_fig8_geometry import load_data
 def timed_svd(x, y, alpha=1.0, repeats=20):
     times = []
     eye = torch.eye(x.shape[1], device=x.device, dtype=x.dtype)
+    with torch.cuda.device(x.device):
+        for _ in range(3):
+            torch.linalg.svd(x.t() @ y + alpha * eye, full_matrices=False)
+        torch.cuda.synchronize()
     for _ in range(repeats):
         torch.cuda.synchronize()
         start = torch.cuda.Event(enable_timing=True)
@@ -155,6 +159,10 @@ def main():
     feat = torch.randn(64, d_model, device=device)
     protos = torch.nn.functional.normalize(
         torch.randn(K, d_model, device=device), dim=1)
+    with torch.cuda.device(device):
+        for _ in range(5):
+            torch.nn.functional.normalize(feat, dim=1) @ protos.t()
+        torch.cuda.synchronize()
     times = []
     for _ in range(100):
         torch.cuda.synchronize()

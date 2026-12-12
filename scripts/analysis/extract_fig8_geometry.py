@@ -25,13 +25,6 @@ from scripts.analysis.backbone_eval import check_backbone_coverage, check_backbo
 from v2.pipeline import build_experiment, load_state, state_bytes
 
 
-def pca2(x):
-    x = np.asarray(x, dtype=np.float64)
-    x = x - x.mean(0, keepdims=True)
-    u, s, vt = np.linalg.svd(x, full_matrices=False)
-    return x @ vt[:2].T
-
-
 def load_data(cfg, setting, run_dir, device):
     loaders, models, device, _ = build_experiment(cfg, setting=setting, device_spec=str(device))
     ckpt = torch.load(os.path.join(REPO, run_dir, "best.pt"), map_location="cpu", weights_only=False)
@@ -109,7 +102,7 @@ def main():
             })
     if not candidates:
         raise SystemExit("no candidate found")
-    # Pre-registered, non-TEST selection rule: maximum donor coverage, then
+    # Test-independent deterministic rule: maximum donor coverage, then
     # maximum shared-anchor coverage; ties are broken deterministically.
     best = max(candidates, key=lambda x: (x["donors"], x["shared_mean"],
                                           -int(x["cid"].replace("Client", "")),
@@ -133,11 +126,17 @@ def main():
     target_mean = target_mean.detach().cpu().numpy().astype(np.float64)
     target_mean = target_mean / max(float(np.linalg.norm(target_mean)), 1e-12)
 
-    mean_vec = pts.mean(0, keepdims=True)
-    _, _, vt = np.linalg.svd(pts - mean_vec, full_matrices=False)
-    basis_2d = vt[:2].T
-    pts2 = (pts - mean_vec) @ basis_2d
-    vecs2 = (np.stack([donor, proc, target_mean], 0) - mean_vec) @ basis_2d
+    # 2-D basis spanned by the two alignment directions relative to the target
+    # centroid.  This preserves 2-D distances to the centroid (unlike PCA on a
+    # tightly clustered class, whose PCs mostly capture within-class noise).
+    u1 = donor - target_mean
+    u1 = u1 / max(float(np.linalg.norm(u1)), 1e-12)
+    v2 = proc - target_mean
+    u2 = v2 - float(np.dot(v2, u1)) * u1
+    u2 = u2 / max(float(np.linalg.norm(u2)), 1e-12)
+    basis_2d = np.stack([u1, u2], axis=1)
+    pts2 = (pts - target_mean) @ basis_2d
+    vecs2 = (np.stack([donor, proc, target_mean], 0) - target_mean) @ basis_2d
     donor2, proc2, target2 = vecs2[0], vecs2[1], vecs2[2]
     cos_d = float(torch.nn.functional.cosine_similarity(
         torch.tensor(donor), torch.tensor(target_mean), dim=0))
@@ -156,13 +155,17 @@ def main():
             "donor_count": best["donors"],
             "n_test_samples_total": int(mask.sum()),
             "n_points_plotted": int(len(pts)),
-            "projection": "PCA fitted on L2-normalized test points; prototypes projected with the same basis",
+            "projection": "2-D alignment subspace spanned by donor-target and orthogonalized Procrustes-target directions",
             "selection": "max donors, then max shared anchors; no TEST-performance selection",
         },
         "cosine": {
             "donor": cos_d,
             "procrustes": cos_p,
             "gain": cos_p - cos_d,
+        },
+        "distances": {
+            "donor": float(np.linalg.norm(donor - target_mean)),
+            "procrustes": float(np.linalg.norm(proc - target_mean)),
         },
         "points": {"x": pts2[:, 0].tolist(), "y": pts2[:, 1].tolist()},
         "prototypes": {

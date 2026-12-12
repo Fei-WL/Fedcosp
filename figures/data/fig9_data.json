@@ -120,169 +120,169 @@
     "prototype_over_full_model_ratio": 0.007006439615193199
   },
   "server": {
-    "svd_ms_mean": 3.467883006731669,
-    "svd_ms_p95": 3.996681702136993,
+    "svd_ms_mean": 3.4609902533617887,
+    "svd_ms_p95": 3.9631761074066163,
     "svd_repeats": 10,
-    "transport_ms_mean": 9.187318790435791,
-    "transport_ms_p95": 14.606964464187621,
-    "transport_total_ms": 229.6829697608948,
+    "transport_ms_mean": 9.327478963375093,
+    "transport_ms_p95": 14.773803205490113,
+    "transport_total_ms": 233.1869740843773,
     "transport_episodes": 25,
     "pairs_per_episode": [
       {
         "client": "Client1",
         "class": 1,
         "pairs": 2,
-        "transport_ms": 6.4728576183319095
+        "transport_ms": 6.256750440597534
       },
       {
         "client": "Client10",
         "class": 4,
         "pairs": 4,
-        "transport_ms": 14.564076852798461
+        "transport_ms": 14.576468706130981
       },
       {
         "client": "Client10",
         "class": 8,
         "pairs": 4,
-        "transport_ms": 14.436342430114745
+        "transport_ms": 14.396409559249879
       },
       {
         "client": "Client11",
         "class": 1,
         "pairs": 3,
-        "transport_ms": 11.821259164810181
+        "transport_ms": 11.528244781494141
       },
       {
         "client": "Client11",
         "class": 7,
         "pairs": 4,
-        "transport_ms": 14.858966398239136
+        "transport_ms": 14.932286357879638
       },
       {
         "client": "Client12",
         "class": 2,
         "pairs": 3,
-        "transport_ms": 10.849409675598144
+        "transport_ms": 10.838636779785157
       },
       {
         "client": "Client12",
         "class": 3,
         "pairs": 4,
-        "transport_ms": 14.35285758972168
+        "transport_ms": 14.15345277786255
       },
       {
         "client": "Client13",
         "class": 1,
         "pairs": 3,
-        "transport_ms": 10.424083280563355
+        "transport_ms": 10.286662340164185
       },
       {
         "client": "Client13",
         "class": 6,
         "pairs": 4,
-        "transport_ms": 14.313380861282349
+        "transport_ms": 14.599064016342163
       },
       {
         "client": "Client14",
         "class": 2,
         "pairs": 3,
-        "transport_ms": 11.07607364654541
+        "transport_ms": 11.128715229034423
       },
       {
         "client": "Client14",
         "class": 5,
         "pairs": 4,
-        "transport_ms": 14.617686367034912
+        "transport_ms": 14.8174880027771
       },
       {
         "client": "Client2",
         "class": 1,
         "pairs": 2,
-        "transport_ms": 5.748211240768432
+        "transport_ms": 5.963014435768128
       },
       {
         "client": "Client3",
         "class": 3,
         "pairs": 3,
-        "transport_ms": 8.900900745391846
+        "transport_ms": 8.854923200607299
       },
       {
         "client": "Client4",
         "class": 2,
         "pairs": 3,
-        "transport_ms": 8.902524709701538
+        "transport_ms": 9.117531204223633
       },
       {
         "client": "Client5",
         "class": 2,
         "pairs": 1,
-        "transport_ms": 3.2503903985023497
+        "transport_ms": 3.57894880771637
       },
       {
         "client": "Client6",
         "class": 1,
         "pairs": 1,
-        "transport_ms": 3.478873574733734
+        "transport_ms": 3.7235119938850403
       },
       {
         "client": "Client7",
         "class": 2,
         "pairs": 2,
-        "transport_ms": 6.769355225563049
+        "transport_ms": 7.251582407951355
       },
       {
         "client": "Client7",
         "class": 4,
         "pairs": 2,
-        "transport_ms": 6.773145604133606
+        "transport_ms": 6.839075207710266
       },
       {
         "client": "Client7",
         "class": 6,
         "pairs": 2,
-        "transport_ms": 6.767299175262451
+        "transport_ms": 7.039073586463928
       },
       {
         "client": "Client8",
         "class": 1,
         "pairs": 2,
-        "transport_ms": 6.8251488447189335
+        "transport_ms": 7.690779185295105
       },
       {
         "client": "Client8",
         "class": 3,
         "pairs": 2,
-        "transport_ms": 6.827822351455689
+        "transport_ms": 7.213350367546082
       },
       {
         "client": "Client8",
         "class": 9,
         "pairs": 2,
-        "transport_ms": 6.819406366348266
+        "transport_ms": 6.824329590797424
       },
       {
         "client": "Client9",
         "class": 5,
         "pairs": 2,
-        "transport_ms": 6.951150345802307
+        "transport_ms": 7.292318320274353
       },
       {
         "client": "Client9",
         "class": 7,
         "pairs": 2,
-        "transport_ms": 6.948296022415161
+        "transport_ms": 7.210720014572144
       },
       {
         "client": "Client9",
         "class": 8,
         "pairs": 2,
-        "transport_ms": 6.9334512710571286
+        "transport_ms": 7.073636770248413
       }
     ]
   },
   "inference": {
-    "prototype_matching_ms_per_batch64": 0.10688991978764534,
-    "prototype_matching_us_per_sample": 1.6701549966819584
+    "prototype_matching_ms_per_batch64": 0.12758687987923623,
+    "prototype_matching_us_per_sample": 1.993544998113066
   },
   "fl_round": {
     "seconds_mean": 7.0,
@@ -290,7 +290,7 @@
     "source": "explicit one-round measurement"
   },
   "relative": {
-    "server_transport_over_one_fl_round": 0.032811852822984974
+    "server_transport_over_one_fl_round": 0.033312424869196756
   },
   "sources": {
     "run_dir": "outputs/v2/rebuild_20261205_fedsc_gbn/fedsc_gbn_M_s1"

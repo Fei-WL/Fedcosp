@@ -47,11 +47,11 @@ ratios = [None,
           comm["shared_model_bytes_per_client"] / comm["upload_bytes_per_client"],
           comm["full_model_bytes_per_client"] / comm["upload_bytes_per_client"]]
 for idx in (1, 2):
-    ax.text(idx, comm_kib[idx] * 1.95, f"{ratios[idx]:.1f}$\times$ larger",
+    ax.text(idx, comm_kib[idx] * 1.95, rf"{ratios[idx]:.1f}$\times$ larger",
             ha="center", va="center", fontsize=6.8, color=C["normal"])
 ax.text(0, 12.0,
         f"{comm['per_class_bytes']} B/class\n"
-        f"{min(comm['upload_bytes_by_client'].values())/1024:.1f}--"
+        f"{min(comm['upload_bytes_by_client'].values())/1024:.1f}–"
         f"{max(comm['upload_bytes_by_client'].values())/1024:.1f} KiB/client",
         ha="center", va="bottom", fontsize=6.8,
         color=C["normal"])
