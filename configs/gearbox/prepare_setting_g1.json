@@ -18,6 +18,7 @@
       "root": "E:/Code/SDUST/齿轮数据集",
       "orig_freq": 25600,
       "channel": 0,
+      "valid_channels": [0, 1, 2, 3, 4, 5],
       "channel_note": "Signal.y_values has 6 vibration channels; channel 0 is the first Test.Lab channel. Confirm before execution.",
       "classes": {
         "NC": "Normal",
@@ -42,6 +43,7 @@
       "root": "E:/Code/Gearbox/HUST-Gearbox/raw data",
       "orig_freq": 25600,
       "channel": 0,
+      "valid_channels": [0, 1, 2, 3],
       "channel_note": "4 vibration channels; channel 0 is the first vibration channel. Confirm before execution.",
       "classes": {
         "H": "H",
@@ -61,6 +63,7 @@
       "root": "E:/Code/Gearbox/PHM2009 Gearbox/PHM_Society_2009_Competition_Expanded_txt",
       "orig_freq": 66666.66666666667,
       "channel": 0,
+      "valid_channels": [0, 1],
       "channel_note": "3 columns: input accel, output accel, tach. channel 0 or 1 only. Confirm before execution.",
       "taxonomy_mode": "merged_normal",
       "taxonomy_note": "helical 1 and spur 1 are both healthy; they share local label 0 so the single Normal/Fault parent semantics remains valid while keeping 10 PHM clients. Use PHM_helical + PHM_spur if a strictly split taxonomy is required.",

@@ -32,7 +32,7 @@ SPLITS = ("TRAIN", "VAL", "TEST")
 
 # 每组配置：隐藏数 h（每客户端）、donor 下限 d_min
 GROUP_CONFIG = {
-    3: {"name": "HUST_gearbox", "h": 1, "d_min": 2},
+    3: {"name": "HUST_gearbox", "h": 1, "d_min": 2, "n_complete": 2},
     4: {"name": "CWRU", "h": 1, "d_min": 2},
     5: {"name": "SEU", "h": 1, "d_min": 1},
     7: {"name": "SDUST_gearbox", "h": 2, "d_min": 2},
@@ -59,14 +59,23 @@ def group_clients(setting_dir):
     return groups
 
 
-def design_hidden(clients, num_classes, h, d_min, seed=3407):
-    """生成每客户端的隐藏类集合，满足 donor 约束。返回 {client: set(hidden)}。"""
+def design_hidden(clients, num_classes, h, d_min, seed=3407, n_complete=0):
+    """生成每客户端的隐藏类集合，满足 donor 约束。
+
+    ``n_complete`` 个 client 保持全类可见，作为完整 donor；其余 client
+    各隐藏 h 个不同故障类。
+    """
     n = len(clients)
+    n_complete = int(n_complete)
+    if n_complete < 0 or n_complete >= n:
+        raise ValueError("n_complete=%d 非法（clients=%d）" % (n_complete, n))
+    complete = list(clients[:n_complete])
+    eligible = list(clients[n_complete:])
     fault_ids = list(range(1, num_classes))
     max_hiders = n - d_min
     if max_hiders < 1:
         raise ValueError("客户端太少，无法满足 d_min=%d" % d_min)
-    total = n * h
+    total = len(eligible) * h
     if total > max_hiders * len(fault_ids):
         raise ValueError("隐藏实例 %d 超过容量 %d（h 太大或 d_min 太高）"
                          % (total, max_hiders * len(fault_ids)))
@@ -78,7 +87,7 @@ def design_hidden(clients, num_classes, h, d_min, seed=3407):
         candidates = [c for c in fault_ids if counts[c] < max_hiders]
         c = min(candidates, key=lambda x: (counts[x], x))
         counts[c] += 1
-    # 分配到客户端：每个客户端 h 个不同类
+    # 只给非 complete client 分配；complete client 保持空集
     rng = np.random.default_rng(seed)
     slots = []
     for c in fault_ids:
@@ -88,15 +97,16 @@ def design_hidden(clients, num_classes, h, d_min, seed=3407):
         assign = {client: [] for client in clients}
         ok = True
         for c in slots:
-            options = [client for client in clients
+            options = [client for client in eligible
                        if c not in assign[client] and len(assign[client]) < h]
             if not options:
                 ok = False
                 break
-            # 优先给已分配最少、且没有该类的客户端
             options.sort(key=lambda client: (len(assign[client]), client))
             assign[options[0]].append(c)
-        if ok and all(len(assign[client]) == h for client in clients):
+        if (ok
+                and all(len(assign[client]) == h for client in eligible)
+                and all(len(assign[client]) == 0 for client in complete)):
             return {client: set(assign[client]) for client in clients}
     raise RuntimeError("隐藏集分配失败，请调整 h/d_min")
 
@@ -152,10 +162,13 @@ def main():
         cfg = GROUP_CONFIG.get(k)
         if cfg is None:
             raise ValueError("未知类别数 %d（类名 %s）" % (k, class_names))
-        hidden = design_hidden(clients, k, cfg["h"], cfg["d_min"], seed=args.seed)
+        n_complete = int(cfg.get("n_complete", 0))
+        hidden = design_hidden(clients, k, cfg["h"], cfg["d_min"],
+                               seed=args.seed, n_complete=n_complete)
         hidden_by_group[tuple(clients)] = hidden
         g = {"name": cfg["name"], "num_classes": k, "h": cfg["h"],
-             "d_min": cfg["d_min"], "clients": {}, "per_class": {}}
+             "d_min": cfg["d_min"], "n_complete": n_complete,
+             "clients": {}, "per_class": {}}
         # donor 列表（用全类数据集，隐藏后仍可见的其它客户端）
         hider_count = {c: 0 for c in range(1, k)}
         for client in clients:

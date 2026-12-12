@@ -282,22 +282,49 @@ def validate_signal(signal, source):
         raise ValueError("NaN/Inf in raw signal: %s" % source)
 
 
+def _finite(value, name):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        raise ValueError("%s must be numeric" % name)
+    if not math.isfinite(value):
+        raise ValueError("%s must be finite, got %r" % (name, value))
+    return value
+
+
 def validate_config(cfg):
-    for key in ("seq_len", "stride", "train_ratio", "val_ratio", "test_ratio"):
+    for key in ("seq_len", "stride", "train_ratio", "val_ratio", "test_ratio",
+                "target_freq", "snr_train", "snr_range", "snr_p"):
         if key not in cfg:
             raise KeyError("config missing %s" % key)
     if int(cfg["seq_len"]) <= 0:
         raise ValueError("seq_len must be positive")
-    if not (0.0 < float(cfg["stride"]) <= 1.0):
+    if not (0.0 < _finite(cfg["stride"], "stride") <= 1.0):
         raise ValueError("stride must be in (0, 1]")
-    total = float(cfg["train_ratio"]) + float(cfg["val_ratio"]) + float(cfg["test_ratio"])
+    total = sum(_finite(cfg[k], k) for k in
+                ("train_ratio", "val_ratio", "test_ratio"))
     if abs(total - 1.0) > 1e-6:
         raise ValueError("split ratios must sum to 1, got %.12f" % total)
     for name in ("train_ratio", "val_ratio", "test_ratio"):
-        if float(cfg[name]) <= 0:
+        if _finite(cfg[name], name) <= 0:
             raise ValueError("%s must be positive" % name)
-    if int(cfg["target_freq"]) <= 0:
+    if _finite(cfg["target_freq"], "target_freq") <= 0:
         raise ValueError("target_freq must be positive")
+    _finite(cfg["snr_train"], "snr_train")
+    if _finite(cfg["snr_range"], "snr_range") < 0:
+        raise ValueError("snr_range must be >= 0")
+    p = _finite(cfg["snr_p"], "snr_p")
+    if not (0.0 <= p <= 1.0):
+        raise ValueError("snr_p must be in [0, 1]")
+    for name, dcfg in cfg["datasets"].items():
+        valid = dcfg.get("valid_channels")
+        if not valid:
+            raise KeyError("%s missing valid_channels" % name)
+        if int(dcfg["channel"]) not in [int(v) for v in valid]:
+            raise ValueError("%s channel=%d not in valid_channels=%s" %
+                             (name, int(dcfg["channel"]), valid))
+        if _finite(dcfg["orig_freq"], name + ".orig_freq") <= 0:
+            raise ValueError("%s orig_freq must be positive" % name)
 
 
 def build_client(client_id, class_names, items, cfg, dataset_cfg, rng):

@@ -130,6 +130,7 @@ def main():
         data[cid] = dict(ftr=ftr_d, ytr=ytr_d, fva=fva_d, yva=yva, lva=lva,
                          fte=fte_d, yte=yte, lte=lte, names=names, seen=seen,
                          K=K, mu=mu.to(device), var=var.to(device),
+                         source_group=desc.get("source_group"),
                          saved=saved_protos.get(tuple(names), {}))
         parents[cid] = s2.parent_means(ftr_d, ytr_d, normal_index)
 
@@ -278,12 +279,14 @@ def main():
             "transport_diag": transport_diag,
         }
 
+    grouped = {}
+    for cid in per_client:
+        g = data[cid].get("source_group") or s2.source_of(cid)
+        grouped.setdefault(g, []).append(cid)
     src = {}
-    for g, cids in GROUPS.items():
-        cids = [c for c in cids if c in per_client]
-        if cids:
-            src[g] = {k: float(np.mean([per_client[c][k] for c in cids]))
-                      for k in ("all", "seen", "unseen")}
+    for g, cids in grouped.items():
+        src[g] = {k: float(np.mean([per_client[c][k] for c in cids]))
+                  for k in ("all", "seen", "unseen")}
     transport_config = {
         "rank": args.transport_rank,
         "weight_decay": args.transport_wd,

@@ -12,6 +12,7 @@ import json
 import os
 import random
 import sys
+from collections import defaultdict
 
 import numpy as np
 import torch
@@ -31,7 +32,10 @@ GROUPS = {"CWRU": ["Client1", "Client2", "Client3", "Client4"],
           "HUST": ["Client10", "Client11", "Client12", "Client13", "Client14"]}
 
 
-def group_of(cid):
+def group_of(cid, desc=None):
+    """Prefer desc.json::source_group; fall back to legacy bearing groups."""
+    if desc and desc.get("source_group"):
+        return str(desc["source_group"])
     for g, cids in GROUPS.items():
         if cid in cids:
             return g
@@ -170,8 +174,11 @@ def main():
         fva, yva, lva = embed(m, loaders[cid]["val"])
         fte, yte, lte = embed(m, loaders[cid]["test"])
         names = list(loaders[cid]["train"].dataset.class_names)
+        desc = loaders[cid]["train"].dataset.desc
+        source_group = group_of(cid, desc)
         before_data[cid] = dict(ftr=ftr, ytr=ytr, fva=fva, lva=lva,
-                                fte=fte, lte=lte, yte=yte, names=names)
+                                fte=fte, lte=lte, yte=yte, names=names,
+                                source_group=source_group)
         if args.mode == "head":
             params = [p for n, p in m.named_parameters() if n.startswith("fine_head")]
         else:
@@ -207,24 +214,27 @@ def main():
         _, _, lva_after = embed(m, loaders[cid]["val"])
         _, _, lte_after = embed(m, loaders[cid]["test"])
         after_data[cid] = dict(ftr=ftr, ytr=ytr, fva=fva, lva=lva_after,
-                               fte=fte, lte=lte_after, yte=yte, names=names)
+                               fte=fte, lte=lte_after, yte=yte, names=names,
+                               source_group=source_group)
 
     before = {cid: adpr_predict(before_data, cid, saved_protos) for cid in before_data}
     after = {cid: adpr_predict(after_data, cid, saved_protos) for cid in after_data}
 
+    grouped = defaultdict(list)
+    for cid in sorted(after):
+        grouped[after_data[cid].get("source_group", group_of(cid))].append(cid)
     src = {}
-    for g, cids in GROUPS.items():
-        cids = [c for c in cids if c in after]
+    for g, cids in grouped.items():
         src[g] = {
             "before": {k: round(float(np.mean([before[c][k] for c in cids])), 4)
-                       for k in ("all", "seen", "unseen") if before[cids[0]][k] is not None},
+                       for k in ("all", "seen", "unseen")
+                       if before[cids[0]][k] is not None},
             "after": {k: round(float(np.mean([after[c][k] for c in cids])), 4)
-                      for k in ("all", "seen", "unseen") if after[cids[0]][k] is not None},
+                      for k in ("all", "seen", "unseen")
+                      if after[cids[0]][k] is not None},
         }
     print("== %s / %s / mode=%s epochs=%d ==" % (args.setting, args.run_dir, args.mode, args.epochs))
-    for g in GROUPS:
-        if g not in src:
-            continue
+    for g in sorted(src):
         b, a = src[g]["before"], src[g]["after"]
         print("%-6s before all=%.4f seen=%.4f unseen=%.4f | after all=%.4f seen=%.4f unseen=%.4f"
               % (g, b["all"], b["seen"], b["unseen"], a["all"], a["seen"], a["unseen"]))

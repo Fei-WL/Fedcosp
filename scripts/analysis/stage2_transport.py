@@ -43,7 +43,10 @@ GROUPS = {"CWRU": ["Client1", "Client2", "Client3", "Client4"],
           "HUST": ["Client10", "Client11", "Client12", "Client13", "Client14"]}
 
 
-def source_of(cid):
+def source_of(cid, data=None):
+    """Prefer desc.json::source_group, then legacy bearing groups."""
+    if data is not None and cid in data and data[cid].get("source_group"):
+        return str(data[cid]["source_group"])
     for g, cids in GROUPS.items():
         if cid in cids:
             return g
@@ -154,7 +157,7 @@ def make_episode(target_cid, cls, data, parents, normal_index):
     target = F.normalize(tmu[cls].unsqueeze(0), dim=1).squeeze(0)
     return {"tokens": torch.stack(tokens, 0), "mean_donor": mean_donor,
             "target": target, "target_cid": target_cid, "cls": int(cls),
-            "source": source_of(target_cid),
+            "source": source_of(target_cid, data),
             "donor_shared": donor_shared, "target_shared": target_shared,
             "donor_proto": donors_proto}
 
@@ -466,7 +469,8 @@ def main():
         K = len(names)
         mu, var, _, _ = s1.class_stats(ftr, ytr, K)
         data[cid] = dict(ftr=ftr, ytr=ytr, fva=fva, yva=yva, fte=fte, yte=yte,
-                         names=names, seen=seen, K=K, mu=mu, var=var)
+                         names=names, seen=seen, K=K, mu=mu, var=var,
+                         source_group=desc.get("source_group"))
         parents[cid] = parent_means(ftr, ytr, normal_index)
 
     # Build leave-one-class-out episodes from visible classes.
@@ -524,12 +528,14 @@ def main():
               "recon_train": recon_train, "recon_val": recon_val,
               "per_client": per_client}
     if per_client:
+        grouped = {}
+        for cid in per_client:
+            g = data[cid].get("source_group") or source_of(cid)
+            grouped.setdefault(g, []).append(cid)
         src = {}
-        for g, cids in GROUPS.items():
-            cids = [c for c in cids if c in per_client]
-            if cids:
-                src[g] = {k: float(np.mean([per_client[c][k] for c in cids]))
-                          for k in ("all", "seen", "unseen")}
+        for g, cids in grouped.items():
+            src[g] = {k: float(np.mean([per_client[c][k] for c in cids]))
+                      for k in ("all", "seen", "unseen")}
         result["source"] = src
         result["source_macro"] = float(np.mean([v["all"] for v in src.values()]))
         result["source_macro_seen"] = float(np.mean([v["seen"] for v in src.values()]))
@@ -585,7 +591,7 @@ def make_episode_missing(target_cid, cls, data, parents, normal_index, base=None
     return {"tokens": torch.stack(tokens, 0),
             "mean_donor": mean_donor,
             "target": None, "target_cid": target_cid, "cls": int(cls),
-            "source": source_of(target_cid),
+            "source": source_of(target_cid, data),
             "donor_shared": donor_shared, "target_shared": target_shared,
             "donor_proto": donor_proto}
 
