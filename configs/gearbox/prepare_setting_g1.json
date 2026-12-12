@@ -1,0 +1,95 @@
+{
+  "output_root": "E:/Code/Gearbox/federated/SettingG1",
+  "seq_len": 1024,
+  "stride": 0.5,
+  "train_ratio": 0.6,
+  "val_ratio": 0.2,
+  "test_ratio": 0.2,
+  "target_freq": 10000,
+  "snr_train": 10.0,
+  "snr_range": 2.0,
+  "snr_p": 0.5,
+  "normalize": true,
+  "balance": "class",
+  "seed": 42,
+  "datasets": {
+    "SDUST": {
+      "dataset_name": "SDUST planetary gearbox",
+      "root": "E:/Code/SDUST/齿轮数据集",
+      "orig_freq": 25600,
+      "channel": 0,
+      "channel_note": "Signal.y_values has 6 vibration channels; channel 0 is the first Test.Lab channel. Confirm before execution.",
+      "classes": {
+        "NC": "Normal",
+        "太阳断裂": "SunFracture",
+        "太阳点蚀": "SunPitting",
+        "太阳磨损": "SunWear",
+        "行星断裂": "PlanetFracture",
+        "行星点蚀": "PlanetPitting",
+        "行星磨损": "PlanetWear"
+      },
+      "clients": {
+        "SDUST_1000rpm": {"token": "1000"},
+        "SDUST_1500rpm": {"token": "1500"},
+        "SDUST_1800rpm": {"token": "1800"},
+        "SDUST_2000rpm": {"token": "2000"},
+        "SDUST_2500rpm": {"token": "2500"},
+        "SDUST_flu": {"token": "flu"}
+      }
+    },
+    "HUST": {
+      "dataset_name": "HUST gearbox",
+      "root": "E:/Code/Gearbox/HUST-Gearbox/raw data",
+      "orig_freq": 25600,
+      "channel": 0,
+      "channel_note": "4 vibration channels; channel 0 is the first vibration channel. Confirm before execution.",
+      "classes": {
+        "H": "H",
+        "B": "B",
+        "M": "M"
+      },
+      "clients": {
+        "HUST_20": {"speed": "20"},
+        "HUST_25": {"speed": "25"},
+        "HUST_30": {"speed": "30"},
+        "HUST_35": {"speed": "35"},
+        "HUST_40": {"speed": "40"}
+      }
+    },
+    "PHM": {
+      "dataset_name": "PHM 2009 gearbox",
+      "root": "E:/Code/Gearbox/PHM2009 Gearbox/PHM_Society_2009_Competition_Expanded_txt",
+      "orig_freq": 66666.66666666667,
+      "channel": 0,
+      "channel_note": "3 columns: input accel, output accel, tach. channel 0 or 1 only. Confirm before execution.",
+      "classes": {
+        "helical 1": "helical_1",
+        "helical 2": "helical_2",
+        "helical 3": "helical_3",
+        "helical 4": "helical_4",
+        "helical 5": "helical_5",
+        "helical 6": "helical_6",
+        "spur 1": "spur_1",
+        "spur 2": "spur_2",
+        "spur 3": "spur_3",
+        "spur 4": "spur_4",
+        "spur 5": "spur_5",
+        "spur 6": "spur_6",
+        "spur 7": "spur_7",
+        "spur 8": "spur_8"
+      },
+      "clients": {
+        "PHM_30_High": {"speed": "30", "load": "High"},
+        "PHM_30_Low": {"speed": "30", "load": "Low"},
+        "PHM_35_High": {"speed": "35", "load": "High"},
+        "PHM_35_Low": {"speed": "35", "load": "Low"},
+        "PHM_40_High": {"speed": "40", "load": "High"},
+        "PHM_40_Low": {"speed": "40", "load": "Low"},
+        "PHM_45_High": {"speed": "45", "load": "High"},
+        "PHM_45_Low": {"speed": "45", "load": "Low"},
+        "PHM_50_High": {"speed": "50", "load": "High"},
+        "PHM_50_Low": {"speed": "50", "load": "Low"}
+      }
+    }
+  }
+}
