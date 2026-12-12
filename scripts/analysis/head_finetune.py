@@ -71,8 +71,15 @@ def embed(model, loader):
     return torch.cat(feats), torch.cat(labels), torch.cat(logits)
 
 
-def _seen_only_result(e, seen, K):
-    """Complete-donor / no-donor fallback: head-only prediction."""
+def _seen_only_result(e, seen, K, unseen=None):
+    """Complete-donor / no-donor fallback: head-only prediction.
+
+    For a complete donor ``unseen`` is empty and the unseen metric is None.
+    For a client with missing classes but no available donor, keep the real
+    unseen ids and still score the head-only predictions on those classes;
+    excluding them would inflate the aggregate unseen F1.
+    """
+    unseen = list(unseen or [])
     head_te = e["lte"].clone()
     mask = torch.full_like(head_te, -1e9)
     mask[:, seen] = 0.0
@@ -80,11 +87,11 @@ def _seen_only_result(e, seen, K):
     y = e["yte"].numpy()
     return {"all": macro(y, head_te, list(range(K))),
             "seen": macro(y, head_te, seen),
-            "unseen": None,
+            "unseen": macro(y, head_te, unseen) if unseen else None,
             "pred_seen": head_te,
             "route": np.zeros(y.shape[0], dtype=bool),
             "seen_ids": seen,
-            "unseen_ids": []}
+            "unseen_ids": unseen}
 
 
 def adpr_predict(data, cid, saved_protos=None):
@@ -116,7 +123,7 @@ def adpr_predict(data, cid, saved_protos=None):
             w = torch.tensor(ws)
             donor[c] = (torch.stack(vals) * w.unsqueeze(1)).sum(0) / w.sum()
     if not donor:
-        return _seen_only_result(e, seen, K)
+        return _seen_only_result(e, seen, K, unseen)
     seen_mat = F.normalize(torch.stack([means[c] for c in seen]), dim=1).to(device)
     dkeys = sorted(donor)
     donor_mat = F.normalize(torch.stack([donor[c] for c in dkeys]), dim=1).to(device)

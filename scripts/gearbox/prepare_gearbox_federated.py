@@ -293,6 +293,27 @@ def _finite(value, name):
     return value
 
 
+def dataset_signature(dcfg, cfg):
+    """Dataset-specific configuration that must not change under overwrite."""
+    return {
+        "channel": int(dcfg["channel"]),
+        "orig_freq": float(dcfg["orig_freq"]),
+        "valid_channels": [int(v) for v in dcfg["valid_channels"]],
+        "classes": dict(dcfg["classes"]),
+        "clients": dict(dcfg["clients"]),
+        "taxonomy_mode": dcfg.get("taxonomy_mode", "default"),
+        "seq_len": int(cfg["seq_len"]),
+        "stride": float(cfg["stride"]),
+        "target_freq": int(cfg["target_freq"]),
+        "split": [float(cfg["train_ratio"]), float(cfg["val_ratio"]),
+                  float(cfg["test_ratio"])],
+        "snr_train": cfg["snr_train"],
+        "snr_range": float(cfg["snr_range"]),
+        "snr_p": float(cfg["snr_p"]),
+        "seed": int(cfg["seed"]),
+    }
+
+
 def validate_config(cfg):
     for key in ("seq_len", "stride", "train_ratio", "val_ratio", "test_ratio",
                 "target_freq", "snr_train", "snr_range", "snr_p"):
@@ -396,10 +417,20 @@ def build_client(client_id, class_names, items, cfg, dataset_cfg, rng):
 # ---------------------------------------------------------------------------
 
 def replace_dir(tmp_dir, out_dir):
-    """Stage a client directory, then swap it into place."""
+    """Stage a client directory, then swap it into place.
+
+    Recovery rule: if a previous run crashed after renaming ``out_dir`` to
+    ``out_dir.old`` but before moving ``tmp_dir`` in, ``out_dir`` is missing
+    and ``.old`` is the only copy.  Restore it first; never delete it blindly.
+    """
     backup = out_dir + ".old"
     if os.path.isdir(backup):
-        shutil.rmtree(backup)
+        if os.path.isdir(out_dir):
+            # Previous transaction completed; the backup is stale.
+            shutil.rmtree(backup)
+        else:
+            # Previous transaction was interrupted after the rename.
+            os.replace(backup, out_dir)
     if os.path.isdir(out_dir):
         os.replace(out_dir, backup)
     try:
@@ -541,6 +572,20 @@ def main():
                 "client_id_map mismatch against existing output; use a new output root")
     manifest["protocol"] = new_protocol
     manifest["client_id_map"] = client_id_map
+    dataset_signatures = {
+        name: dataset_signature(cfg["datasets"][name], cfg)
+        for name in requested
+    }
+    if args.execute:
+        for name, sig in dataset_signatures.items():
+            old_ds = manifest.get("datasets", {}).get(name)
+            if old_ds is None:
+                continue
+            old_sig = old_ds.get("config")
+            if old_sig is None or old_sig != sig:
+                raise SystemExit(
+                    "dataset config mismatch for %s against existing output; "
+                    "use a new output root or rebuild the whole setting" % name)
 
     for dataset_name in requested:
         dcfg = cfg["datasets"][dataset_name]
@@ -554,7 +599,8 @@ def main():
             dataset_name, len(items_all), len(clients), len(class_names)))
 
         ds_manifest = {"clients": {}, "raw_files": len(items_all),
-                       "taxonomy_mode": dcfg.get("taxonomy_mode", "default")}
+                       "taxonomy_mode": dcfg.get("taxonomy_mode", "default"),
+                       "config": dataset_signatures[dataset_name]}
         for cid in clients:
             client_items = [x for x in items_all if x["client"] == cid]
             if not client_items:
