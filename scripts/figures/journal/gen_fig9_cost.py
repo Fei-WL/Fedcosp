@@ -40,24 +40,21 @@ bars = ax.bar(np.arange(3), comm_kib, width=0.62, color=colors,
               edgecolor=C["dark"], linewidth=0.55, zorder=2)
 for bar, hatch in zip(bars, hatches):
     bar.set_hatch(hatch)
-for bar, value in zip(bars, comm_kib):
-    ax.text(bar.get_x() + bar.get_width() / 2, value * 1.18,
-            f"{value:.1f} KiB", ha="center", va="bottom", fontsize=7.1)
-ratios = [None,
-          comm["shared_model_bytes_per_client"] / comm["upload_bytes_per_client"],
-          comm["full_model_bytes_per_client"] / comm["upload_bytes_per_client"]]
-for idx in (1, 2):
-    ax.text(idx, comm_kib[idx] * 1.95, rf"{ratios[idx]:.1f}$\times$ larger",
-            ha="center", va="center", fontsize=6.8, color=C["normal"])
+for idx, value in enumerate(comm_kib):
+    label = f"{value:.1f} KiB"
+    if idx > 0:
+        ratio = value / comm_kib[0]
+        label += "\n" + rf"({ratio:.1f}$\times$)"
+    ax.annotate(label, (idx, value), xytext=(0, 4), textcoords="offset points",
+                ha="center", va="bottom", fontsize=7.3)
 ax.text(0, 12.0,
         f"{comm['per_class_bytes']} B/class\n"
         f"{min(comm['upload_bytes_by_client'].values())/1024:.1f}–"
         f"{max(comm['upload_bytes_by_client'].values())/1024:.1f} KiB/client",
-        ha="center", va="bottom", fontsize=6.8,
-        color=C["normal"])
+        ha="center", va="bottom", fontsize=7.2, color=C["dark"])
 ax.set_yscale("log")
 ax.set_ylim(1.0, 1000.0)
-ax.set_ylabel("Per-client upload (KiB, log scale)")
+ax.set_ylabel("Per-client tensor payload (KiB)")
 ax.set_xticks(np.arange(3))
 ax.set_xticklabels(labels, fontsize=7.2)
 ax.yaxis.grid(True, which="major", color=C["light_gray"], linewidth=0.55, zorder=0)
@@ -71,29 +68,31 @@ latency_ms = np.asarray([
     server["transport_total_ms"],
     1000.0 * fl_round["seconds_mean"],
 ])
+round_count = fl_round["rounds_parsed"]
+round_label = "FL round\n(single run)" if round_count == 1 else f"FL round\n(mean of {round_count})"
 labels = ["Prototype match\n(batch 64)", "One donor-pair\nSVD",
-          f"All transports\n({server['transport_episodes']} episodes)",
-          "One FL\nround"]
+          f"Transport compute\n({server['transport_episodes']} episodes)",
+          round_label]
 colors = [C["head"], C["shared"], C["procrustes"], C["normal"]]
 hatches = ["xx", "///", "", "\\\\"]
 bars = ax.bar(np.arange(4), latency_ms, width=0.64, color=colors,
               edgecolor=C["dark"], linewidth=0.55, zorder=2)
 for bar, hatch in zip(bars, hatches):
     bar.set_hatch(hatch)
-display = [f"{latency_ms[0]:.3f} ms",
-           f"{latency_ms[1]:.2f} ms\n(p95 {server['svd_ms_p95']:.2f})",
-           f"{latency_ms[2]:.0f} ms",
-           f"{fl_round['seconds_mean']:.2f} s"]
-for bar, value, label in zip(bars, latency_ms, display):
-    ax.text(bar.get_x() + bar.get_width() / 2, value * 1.25, label,
-            ha="center", va="bottom", fontsize=6.8)
-ax.text(2, latency_ms[2] * 4.2,
-        f"{100 * relative['server_transport_over_one_fl_round']:.2f}% of one FL round",
-        ha="center", va="bottom", fontsize=7.0, color=C["procrustes"],
-        fontweight="bold")
+relative_pct = 100 * relative["server_transport_over_one_fl_round"]
+display = [
+    f"{latency_ms[0]:.3f} ms",
+    f"{latency_ms[1]:.2f} ms\n(p95 {server['svd_ms_p95']:.2f} ms)",
+    f"{latency_ms[2]:.0f} ms\n({relative_pct:.2f}% of FL round)",
+    f"{fl_round['seconds_mean']:.2f} s",
+]
+for idx, (value, label) in enumerate(zip(latency_ms, display)):
+    ax.annotate(label, (idx, value), xytext=(0, 4), textcoords="offset points",
+                ha="center", va="bottom", fontsize=7.3,
+                color=C["procrustes"] if idx == 2 else C["dark"])
 ax.set_yscale("log")
 ax.set_ylim(0.05, 30000.0)
-ax.set_ylabel("Latency (ms, log scale)")
+ax.set_ylabel("Latency (ms)")
 ax.set_xticks(np.arange(4))
 ax.set_xticklabels(labels, fontsize=7.0)
 ax.yaxis.grid(True, which="major", color=C["light_gray"], linewidth=0.55, zorder=0)

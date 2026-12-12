@@ -11,10 +11,11 @@ from paper_plot_style import C, DATA_DIR, panel_label, plt, save, vertical_grid
 with open(os.path.join(DATA_DIR, "fig5_data.json"), encoding="utf-8") as f:
     data = json.load(f)
 
-assert len(data["metadata"]["seeds"]) == 10
+n_seeds = len(data["metadata"]["seeds"])
+assert n_seeds == 10
 
 
-def draw_dumbbell(ax, labels, donor, proc, delta, positive, xlim):
+def draw_dumbbell(ax, delta_ax, labels, donor, proc, delta, positive):
     y = np.arange(len(labels))
     for yi, dval, pval, gain, pos in zip(y, donor, proc, delta, positive):
         ax.annotate("", xy=(pval, yi), xytext=(dval, yi),
@@ -25,20 +26,36 @@ def draw_dumbbell(ax, labels, donor, proc, delta, positive, xlim):
                    edgecolor=C["dark"], linewidth=0.45, zorder=3)
         ax.scatter(pval, yi, s=39, marker="D", color=C["procrustes"],
                    edgecolor=C["dark"], linewidth=0.45, zorder=3)
-        ax.text(dval, yi + 0.22, f"{dval:.3f}", ha="center", va="center", fontsize=6.6)
-        ax.text(pval, yi - 0.22, f"{pval:.3f}", ha="center", va="center", fontsize=6.6)
-        ax.text(xlim[1] - 0.004, yi, f"{gain:+.2f} pp  ({pos}/10)",
-                ha="right", va="center", fontsize=6.8, color=C["procrustes"])
+        ax.annotate(f"{dval:.3f}", (dval, yi), xytext=(0, -6),
+                    textcoords="offset points", ha="center", va="top", fontsize=7)
+        ax.annotate(f"{pval:.3f}", (pval, yi), xytext=(0, 6),
+                    textcoords="offset points", ha="center", va="bottom", fontsize=7)
+        delta_ax.text(0.5, yi, f"{gain:+.2f}\n({pos}/{n_seeds})",
+                      transform=delta_ax.get_yaxis_transform(),
+                      ha="center", va="center", fontsize=7.2,
+                      color=C["negative"] if gain < 0 else C["procrustes"])
     ax.set_yticks(y)
     ax.set_yticklabels(labels)
     ax.set_ylim(len(labels) - 0.5, -0.5)
-    ax.set_xlim(*xlim)
+    ax.set_xlim(0.54, 0.81)
+    ax.set_xticks(np.arange(0.55, 0.81, 0.05))
     ax.set_xlabel("Unseen source-macro F1")
     vertical_grid(ax)
+    delta_ax.set_axis_off()
+    delta_ax.text(0.5, 1.025, r"$\Delta$ (pp)", transform=delta_ax.transAxes,
+                  ha="center", va="bottom", fontsize=7.2)
 
 
-fig, axes = plt.subplots(1, 2, figsize=(7.16, 2.65),
-                         gridspec_kw={"width_ratios": [0.95, 1.08]})
+fig = plt.figure(figsize=(7.16, 2.65))
+panels = fig.add_gridspec(
+    1, 2, width_ratios=[0.95, 1.08],
+    left=0.125, right=0.995, top=0.88, bottom=0.245, wspace=0.35,
+)
+axes = []
+for panel in panels:
+    pair = panel.subgridspec(1, 2, width_ratios=[1, 0.23], wspace=0.10)
+    ax = fig.add_subplot(pair[0])
+    axes.append((ax, fig.add_subplot(pair[1], sharey=ax)))
 
 # (a) Backbone transfer.
 keys = ["smallcnn", "resnet1d", "transformer1d"]
@@ -49,8 +66,8 @@ proc = np.asarray([blocks[k]["procrustes"]["mean"]["unseen"] for k in keys])
 delta = np.asarray([blocks[k]["delta_pp"]["unseen"] for k in keys])
 positive = np.asarray([blocks[k]["positive_seeds"]["unseen"] for k in keys])
 assert np.allclose(100 * (proc - donor), delta)
-draw_dumbbell(axes[0], labels, donor, proc, delta, positive, (0.54, 0.83))
-panel_label(axes[0], "(a)", x=-0.18)
+draw_dumbbell(*axes[0], labels, donor, proc, delta, positive)
+panel_label(axes[0][0], "(a)", x=-0.18)
 
 # (b) Fixed hosts only; old base/Combo checkpoints are intentionally excluded.
 keys = ["fixed-base", "fixed-Combo", "fedproto_gbn", "fedtgp_gbn"]
@@ -61,8 +78,8 @@ proc = np.asarray([blocks[k]["procrustes"]["unseen"] for k in keys])
 delta = np.asarray([blocks[k]["delta_pp"]["unseen"] for k in keys])
 positive = np.asarray([blocks[k]["positive_seeds"]["unseen"] for k in keys])
 assert np.allclose(100 * (proc - donor), delta)
-draw_dumbbell(axes[1], labels, donor, proc, delta, positive, (0.54, 0.83))
-panel_label(axes[1], "(b)", x=-0.18)
+draw_dumbbell(*axes[1], labels, donor, proc, delta, positive)
+panel_label(axes[1][0], "(b)", x=-0.18)
 
 legend = [
     Line2D([0], [0], marker="o", linestyle="none", markerfacecolor=C["donor"],
@@ -72,5 +89,4 @@ legend = [
 ]
 fig.legend(handles=legend, loc="lower center", ncol=2, frameon=False,
            bbox_to_anchor=(0.5, 0.008), columnspacing=2.0)
-fig.subplots_adjust(left=0.125, right=0.995, top=0.90, bottom=0.245, wspace=0.35)
 save(fig, "fig5_generalization")
