@@ -285,8 +285,11 @@ def main():
         grouped.setdefault(g, []).append(cid)
     src = {}
     for g, cids in grouped.items():
-        src[g] = {k: float(np.mean([per_client[c][k] for c in cids]))
-                  for k in ("all", "seen", "unseen")}
+        src[g] = {}
+        for k in ("all", "seen", "unseen"):
+            vals = [per_client[c][k] for c in cids
+                    if per_client[c][k] is not None]
+            src[g][k] = float(np.mean(vals)) if vals else None
     transport_config = {
         "rank": args.transport_rank,
         "weight_decay": args.transport_wd,
@@ -312,9 +315,9 @@ def main():
         "head_seed": head_seed,
         "transport_seed": transport_seed,
         "train_source_counts": {s: sum(1 for e in train_eps if e.get("source") == s)
-                                for s in ["CWRU", "SEU", "SDUST", "HUST"]},
+                                for s in sorted({e.get("source") for e in train_eps})},
         "val_source_counts": {s: sum(1 for e in val_eps if e.get("source") == s)
-                              for s in ["CWRU", "SEU", "SDUST", "HUST"]},
+                              for s in sorted({e.get("source") for e in val_eps})},
     }
     result = {"setting": args.setting, "run_dir": args.run_dir,
               "backbone": cfg.get("model", {}).get("backbone"),
@@ -324,12 +327,16 @@ def main():
               "per_client": per_client, "source": src,
               "source_macro": float(np.mean([v["all"] for v in src.values()])),
               "source_macro_seen": float(np.mean([v["seen"] for v in src.values()])),
-              "source_macro_unseen": float(np.mean([v["unseen"] for v in src.values()]))}
+              "source_macro_unseen": (
+                  float(np.mean([v["unseen"] for v in src.values()
+                                 if v["unseen"] is not None]))
+                  if any(v["unseen"] is not None for v in src.values()) else None)}
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     json.dump(result, open(args.out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-    print("transport=%s source all=%.4f seen=%.4f unseen=%.4f" % (
+    unseen = result["source_macro_unseen"]
+    print("transport=%s source all=%.4f seen=%.4f unseen=%s" % (
         args.transport, result["source_macro"], result["source_macro_seen"],
-        result["source_macro_unseen"]))
+        "%.4f" % unseen if unseen is not None else "n/a"))
     print("saved", args.out)
 
 

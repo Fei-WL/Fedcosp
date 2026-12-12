@@ -32,6 +32,10 @@ GROUPS = {"CWRU": ["Client1", "Client2", "Client3", "Client4"],
           "HUST": ["Client10", "Client11", "Client12", "Client13", "Client14"]}
 
 
+def _fmt(value):
+    return "%.4f" % value if value is not None else "  n/a"
+
+
 def group_of(cid, desc=None):
     """Prefer desc.json::source_group; fall back to legacy bearing groups."""
     if desc and desc.get("source_group"):
@@ -67,6 +71,22 @@ def embed(model, loader):
     return torch.cat(feats), torch.cat(labels), torch.cat(logits)
 
 
+def _seen_only_result(e, seen, K):
+    """Complete-donor / no-donor fallback: head-only prediction."""
+    head_te = e["lte"].clone()
+    mask = torch.full_like(head_te, -1e9)
+    mask[:, seen] = 0.0
+    head_te = (head_te + mask).argmax(dim=1).numpy()
+    y = e["yte"].numpy()
+    return {"all": macro(y, head_te, list(range(K))),
+            "seen": macro(y, head_te, seen),
+            "unseen": None,
+            "pred_seen": head_te,
+            "route": np.zeros(y.shape[0], dtype=bool),
+            "seen_ids": seen,
+            "unseen_ids": []}
+
+
 def adpr_predict(data, cid, saved_protos=None):
     e = data[cid]
     K = len(e["names"])
@@ -77,6 +97,8 @@ def adpr_predict(data, cid, saved_protos=None):
             means[c] = e["ftr"][pos].mean(0)
     seen = sorted(means)
     unseen = [c for c in range(K) if c not in means]
+    if not unseen:
+        return _seen_only_result(e, seen, K)
     peers = [p for p in data if p != cid and tuple(data[p]["names"]) == tuple(e["names"])]
     donor = {}
     saved = (saved_protos or {}).get(tuple(e["names"]), {})
@@ -93,6 +115,8 @@ def adpr_predict(data, cid, saved_protos=None):
         if vals:
             w = torch.tensor(ws)
             donor[c] = (torch.stack(vals) * w.unsqueeze(1)).sum(0) / w.sum()
+    if not donor:
+        return _seen_only_result(e, seen, K)
     seen_mat = F.normalize(torch.stack([means[c] for c in seen]), dim=1).to(device)
     dkeys = sorted(donor)
     donor_mat = F.normalize(torch.stack([donor[c] for c in dkeys]), dim=1).to(device)
@@ -225,19 +249,23 @@ def main():
         grouped[after_data[cid].get("source_group", group_of(cid))].append(cid)
     src = {}
     for g, cids in grouped.items():
-        src[g] = {
-            "before": {k: round(float(np.mean([before[c][k] for c in cids])), 4)
-                       for k in ("all", "seen", "unseen")
-                       if before[cids[0]][k] is not None},
-            "after": {k: round(float(np.mean([after[c][k] for c in cids])), 4)
-                      for k in ("all", "seen", "unseen")
-                      if after[cids[0]][k] is not None},
-        }
+        src[g] = {}
+        for tag, values in (("before", before), ("after", after)):
+            agg = {}
+            unseen_n = 0
+            for k in ("all", "seen", "unseen"):
+                vals = [values[c][k] for c in cids if values[c][k] is not None]
+                if k == "unseen":
+                    unseen_n = len(vals)
+                agg[k] = round(float(np.mean(vals)), 4) if vals else None
+            agg["unseen_n"] = unseen_n
+            src[g][tag] = agg
     print("== %s / %s / mode=%s epochs=%d ==" % (args.setting, args.run_dir, args.mode, args.epochs))
     for g in sorted(src):
         b, a = src[g]["before"], src[g]["after"]
-        print("%-6s before all=%.4f seen=%.4f unseen=%.4f | after all=%.4f seen=%.4f unseen=%.4f"
-              % (g, b["all"], b["seen"], b["unseen"], a["all"], a["seen"], a["unseen"]))
+        print("%-6s before all=%s seen=%s unseen=%s | after all=%s seen=%s unseen=%s (unseen_n=%d)"
+              % (g, _fmt(b["all"]), _fmt(b["seen"]), _fmt(b["unseen"]),
+                 _fmt(a["all"]), _fmt(a["seen"]), _fmt(a["unseen"]), a["unseen_n"]))
     for tag, data in (("before", before), ("after", after)):
         vals = {k: [v[k] for v in data.values() if v[k] is not None]
                 for k in ("all", "seen", "unseen")}

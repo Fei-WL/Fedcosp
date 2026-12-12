@@ -534,20 +534,25 @@ def main():
             grouped.setdefault(g, []).append(cid)
         src = {}
         for g, cids in grouped.items():
-            src[g] = {k: float(np.mean([per_client[c][k] for c in cids]))
-                      for k in ("all", "seen", "unseen")}
+            src[g] = {}
+            for k in ("all", "seen", "unseen"):
+                vals = [per_client[c][k] for c in cids
+                        if per_client[c][k] is not None]
+                src[g][k] = float(np.mean(vals)) if vals else None
         result["source"] = src
         result["source_macro"] = float(np.mean([v["all"] for v in src.values()]))
         result["source_macro_seen"] = float(np.mean([v["seen"] for v in src.values()]))
-        result["source_macro_unseen"] = float(np.mean([v["unseen"] for v in src.values()]))
+        unseen_vals = [v["unseen"] for v in src.values() if v["unseen"] is not None]
+        result["source_macro_unseen"] = float(np.mean(unseen_vals)) if unseen_vals else None
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     json.dump(result, open(args.out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
     print("transport=%s recon_train=%.4f recon_val=%.4f" %
           (args.transport, recon_train, recon_val))
     if per_client:
-        print("source all=%.4f seen=%.4f unseen=%.4f" % (
+        unseen = result["source_macro_unseen"]
+        print("source all=%.4f seen=%.4f unseen=%s" % (
             result["source_macro"], result["source_macro_seen"],
-            result["source_macro_unseen"]))
+            "%.4f" % unseen if unseen is not None else "n/a"))
     print("saved", args.out)
 
 

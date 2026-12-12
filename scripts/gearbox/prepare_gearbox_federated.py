@@ -38,6 +38,7 @@ import json
 import math
 import os
 import re
+import shutil
 import zipfile
 from fractions import Fraction
 
@@ -310,7 +311,8 @@ def validate_config(cfg):
             raise ValueError("%s must be positive" % name)
     if _finite(cfg["target_freq"], "target_freq") <= 0:
         raise ValueError("target_freq must be positive")
-    _finite(cfg["snr_train"], "snr_train")
+    if cfg["snr_train"] is not None:
+        _finite(cfg["snr_train"], "snr_train")
     if _finite(cfg["snr_range"], "snr_range") < 0:
         raise ValueError("snr_range must be >= 0")
     p = _finite(cfg["snr_p"], "snr_p")
@@ -392,6 +394,23 @@ def build_client(client_id, class_names, items, cfg, dataset_cfg, rng):
 # ---------------------------------------------------------------------------
 # saving
 # ---------------------------------------------------------------------------
+
+def replace_dir(tmp_dir, out_dir):
+    """Stage a client directory, then swap it into place."""
+    backup = out_dir + ".old"
+    if os.path.isdir(backup):
+        shutil.rmtree(backup)
+    if os.path.isdir(out_dir):
+        os.replace(out_dir, backup)
+    try:
+        os.replace(tmp_dir, out_dir)
+    except Exception:
+        if os.path.isdir(backup) and not os.path.isdir(out_dir):
+            os.replace(backup, out_dir)
+        raise
+    if os.path.isdir(backup):
+        shutil.rmtree(backup)
+
 
 def save_client(out_dir, client_id, raw_client_name, source_group, result,
                 class_names, cfg, dataset_cfg, counts_before, counts_after,
@@ -498,7 +517,7 @@ def main():
             manifest = json.load(f)
     else:
         manifest = {"datasets": {}}
-    manifest["protocol"] = {
+    new_protocol = {
         "seq_len": cfg["seq_len"],
         "stride": cfg["stride"],
         "split": [cfg["train_ratio"], cfg["val_ratio"], cfg["test_ratio"]],
@@ -510,6 +529,17 @@ def main():
         "balance": cfg["balance"],
         "seed": cfg["seed"],
     }
+    if args.execute:
+        old_protocol = manifest.get("protocol")
+        if old_protocol is not None and old_protocol != new_protocol:
+            raise SystemExit(
+                "protocol mismatch against existing output; use a new output root "
+                "or rebuild the whole SettingG1")
+        old_map = manifest.get("client_id_map")
+        if old_map is not None and old_map != client_id_map:
+            raise SystemExit(
+                "client_id_map mismatch against existing output; use a new output root")
+    manifest["protocol"] = new_protocol
     manifest["client_id_map"] = client_id_map
 
     for dataset_name in requested:
@@ -544,8 +574,12 @@ def main():
             result, before, after, class_files, source_ids, scaler_stats = build_client(
                 cid, class_names, client_items, cfg, dcfg, rng)
             out_dir = os.path.join(cfg["output_root"], global_id)
-            save_client(out_dir, global_id, cid, dataset_name, result, class_names,
+            tmp_dir = out_dir + ".tmp"
+            if os.path.isdir(tmp_dir):
+                shutil.rmtree(tmp_dir)
+            save_client(tmp_dir, global_id, cid, dataset_name, result, class_names,
                         cfg, dcfg, before, after, class_files, source_ids, scaler_stats)
+            replace_dir(tmp_dir, out_dir)
             ds_manifest["clients"][global_id].update({
                 "counts_before_balance": before,
                 "counts_after_balance": after,
