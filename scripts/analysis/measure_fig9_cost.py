@@ -65,7 +65,14 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--fl-round-seconds", type=float, default=None,
                     help="fallback one-round time when run.log is unavailable")
+    ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--mask", default=None)
     args = ap.parse_args()
+    m = re.search(r"_(M|M_dev|M3)_s(\d+)$", os.path.basename(os.path.normpath(args.run_dir)))
+    seed = args.seed if args.seed is not None else (int(m.group(2)) if m else None)
+    mask_name = args.mask if args.mask is not None else (m.group(1) if m else None)
+    if seed is None or mask_name is None:
+        raise SystemExit("cannot infer seed/mask; pass --seed and --mask")
 
     cfg = load_config(args.config)
     restore_backbone(cfg, args.run_dir)
@@ -73,15 +80,31 @@ def main():
     hf.device = device
     loaders, data, parents, device = load_data(cfg, args.setting, args.run_dir, device)
 
-    # Communication: one class prototype per local class, float32.
+    # Communication: only locally SEEN class prototypes are uploaded.
     comm = {}
-    total_bytes = 0
+    upload_total = 0
+    download_total = 0
+    shared_model_total_bytes = 0
+    full_model_total_bytes = 0
+    dim = int(data[sorted(data)[0]]["mu"].shape[1])
     for cid in sorted(data):
         d = data[cid]
-        b = int(d["K"] * d["mu"].shape[1] * 4)
-        comm[cid] = {"classes": d["K"], "bytes": b,
-                     "source": s2.source_of(cid)}
-        total_bytes += b
+        seen_n = len(d["seen"])
+        upload_b = int(seen_n * dim * 4)
+        download_b = int((d["K"] - seen_n) * dim * 4)
+        comm[cid] = {
+            "seen_classes": seen_n,
+            "total_classes": int(d["K"]),
+            "upload_bytes": upload_b,
+            "download_bytes": download_b,
+            "source": s2.source_of(cid),
+            "shared_model_bytes": int(d["shared_state_bytes"]),
+            "full_model_bytes": int(d["full_state_bytes"]),
+        }
+        upload_total += upload_b
+        download_total += download_b
+        shared_model_total_bytes += int(d["shared_state_bytes"])
+        full_model_total_bytes += int(d["full_state_bytes"])
 
     # SVD and transport timing over all actual missing-class donor pairs.
     episodes = []
@@ -93,24 +116,38 @@ def main():
             if ep is not None:
                 episodes.append((cid, c, ep))
 
+    # Kernel timing (diagnostic) and end-to-end closed-form transport timing.
     svd_times = []
     svd_pairs = 0
-    total_transport_ms = 0.0
+    transport_episode_ms = []
     per_episode = []
     for cid, c, ep in episodes:
         n_pairs = 0
-        episode_ms = 0.0
         for x, y in zip(ep["donor_shared"], ep["target_shared"]):
             if x.shape[0] < 2:
                 continue
-            times = timed_svd(x, y, repeats=10)
-            svd_times.extend(times)
-            episode_ms += float(np.mean(times))
+            svd_times.extend(timed_svd(x, y, repeats=10))
             n_pairs += 1
-        total_transport_ms += episode_ms
+        # Warm up then measure the complete transport: centering, SVD, R,
+        # prototype transform, multi-donor aggregation, normalization.
+        for _ in range(3):
+            s2._procrustes_transport(ep)
+        times = []
+        for _ in range(20):
+            torch.cuda.synchronize()
+            a = torch.cuda.Event(enable_timing=True)
+            b = torch.cuda.Event(enable_timing=True)
+            a.record()
+            s2._procrustes_transport(ep)
+            b.record()
+            torch.cuda.synchronize()
+            times.append(a.elapsed_time(b))
+        ms = float(np.mean(times))
+        transport_episode_ms.append(ms)
         per_episode.append({"client": cid, "class": int(c),
-                            "pairs": n_pairs, "transport_ms": episode_ms})
+                            "pairs": n_pairs, "transport_ms": ms})
         svd_pairs += n_pairs
+    total_transport_ms = float(np.sum(transport_episode_ms))
 
     # Inference prototype matching: one feature batch against K prototypes.
     d_model = data[sorted(data)[0]]["mu"].shape[1]
@@ -137,26 +174,49 @@ def main():
     payload = {
         "figure": "fig9_cost",
         "metadata": {
-            "seed": 1,
-            "mask": "M",
+            "seed": int(seed),
+            "mask": str(mask_name),
             "device": str(device),
+            "device_name": (torch.cuda.get_device_name(device)
+                            if device.type == "cuda" else str(device)),
             "prototype_dim": int(d_model),
+            "model_state_bytes_source": "checkpoint shared/private tensor states",
             "num_clients": len(data),
             "num_missing_episodes": len(episodes),
             "num_donor_pairs": svd_pairs,
         },
         "communication": {
-            "bytes_per_client": total_bytes / max(1, len(data)),
-            "bytes_per_client_by_id": {k: v["bytes"] for k, v in comm.items()},
-            "classes_by_client": {k: v["classes"] for k, v in comm.items()},
-            "total_bytes": total_bytes,
-            "per_class_bytes": int(d_model * 4),
+            "upload_bytes_per_client": upload_total / max(1, len(data)),
+            "upload_bytes_by_client": {k: v["upload_bytes"] for k, v in comm.items()},
+            "download_bytes_by_client": {k: v["download_bytes"] for k, v in comm.items()},
+            "seen_classes_by_client": {k: v["seen_classes"] for k, v in comm.items()},
+            "total_classes_by_client": {k: v["total_classes"] for k, v in comm.items()},
+            "upload_total_bytes": upload_total,
+            "download_total_bytes": download_total,
+            "per_class_bytes": int(dim * 4),
+            "shared_model_bytes_per_client":
+                shared_model_total_bytes / max(1, len(data)),
+            "shared_model_bytes_by_id":
+                {k: v["shared_model_bytes"] for k, v in comm.items()},
+            "shared_model_total_bytes": shared_model_total_bytes,
+            "full_model_bytes_per_client":
+                full_model_total_bytes / max(1, len(data)),
+            "full_model_bytes_by_id":
+                {k: v["full_model_bytes"] for k, v in comm.items()},
+            "full_model_total_bytes": full_model_total_bytes,
+            "prototype_over_shared_model_ratio":
+                upload_total / max(1, shared_model_total_bytes),
+            "prototype_over_full_model_ratio":
+                upload_total / max(1, full_model_total_bytes),
         },
         "server": {
             "svd_ms_mean": float(np.mean(svd_times)),
             "svd_ms_p95": float(np.percentile(svd_times, 95)),
-            "svd_ms_total": float(np.sum(svd_times)),
-            "transport_total_ms": float(total_transport_ms),
+            "svd_repeats": 10,
+            "transport_ms_mean": float(np.mean(transport_episode_ms)),
+            "transport_ms_p95": float(np.percentile(transport_episode_ms, 95)),
+            "transport_total_ms": total_transport_ms,
+            "transport_episodes": len(transport_episode_ms),
             "pairs_per_episode": per_episode,
         },
         "inference": {

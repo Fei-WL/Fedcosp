@@ -1,10 +1,8 @@
-# Python 字节码与本地环境
 __pycache__/
 *.py[cod]
 .venv/
 venv/
 
-# 模型权重：不上传（结果文件仍可同步）
 checkpoints/
 pretrained/
 *.pt
@@ -13,12 +11,13 @@ pretrained/
 *.safetensors
 *.bin
 
-# 编辑器与系统文件
 .vscode/
 .idea/
 .DS_Store
 outputs/speedtest/
 
-# 本地文档：不上传
 docs/
 *.md
+/figures/*
+!/figures/data/
+!/figures/data/**

@@ -13,12 +13,23 @@ import re
 import statistics
 from collections import defaultdict
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 TMP = os.path.join(REPO, "_tmp")
 OUT = os.path.join(REPO, "figures", "data", "fig2_data.json")
 MASKS = ["M", "M_dev", "M3"]
 SEEDS = [1, 2, 3, 4, 5, 6, 2026, 42, 2048, 3407]
 METRICS = ["all", "seen", "unseen"]
+
+
+
+def assert_complete(rows, name):
+    if set(rows) != set(SEEDS):
+        raise AssertionError("%s seeds mismatch: missing=%s extra=%s" % (
+            name, sorted(set(SEEDS) - set(rows)), sorted(set(rows) - set(SEEDS))))
+    for s in SEEDS:
+        if set(rows[s]) != set(MASKS):
+            raise AssertionError("%s mask mismatch seed=%s: %s" % (
+                name, s, sorted(rows[s].keys())))
 
 
 def mean(xs):
@@ -101,10 +112,15 @@ def aggregate(rows):
 
 
 def main():
-    fedsc = aggregate(load_fedsc_per_seed())
-    procrustes = aggregate(load_transport(
-        "procrustes", ["p1_4090", "p1_a6000"]))
-    donor = aggregate(load_transport("donor", ["p1_4090", "p1_a6000"]))
+    fedsc_rows = load_fedsc_per_seed()
+    proc_rows = load_transport("procrustes", ["p1_4090", "p1_a6000"])
+    donor_rows = load_transport("donor", ["p1_4090", "p1_a6000"])
+    assert_complete(fedsc_rows, "fedsc")
+    assert_complete(proc_rows, "procrustes")
+    assert_complete(donor_rows, "donor")
+    fedsc = aggregate(fedsc_rows)
+    procrustes = aggregate(proc_rows)
+    donor = aggregate(donor_rows)
 
     resnet = load_backbone("resnet1d_fedsc_gbn",
                            ["resnet_fedsc_5seed", "resnet_remain5"])

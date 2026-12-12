@@ -5,7 +5,7 @@ import os
 import re
 from collections import defaultdict
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 TMP = os.path.join(REPO, "_tmp")
 OUT_DIR = os.path.join(REPO, "figures", "data")
 MASKS = ["M", "M_dev", "M3"]
@@ -165,6 +165,9 @@ def main():
 
     def pair_payload(host):
         pairs = load_host_pairs(host)
+        if len(pairs) != len(SEEDS):
+            raise AssertionError("%s has %d seeds, expected %d" % (
+                host, len(pairs), len(SEEDS)))
         per = {}
         for s, (ds, ps) in pairs.items():
             per[str(s)] = {
@@ -192,8 +195,11 @@ def main():
     }
     # reuse Fig. 2 frozen backbone block if available
     fig2_path = os.path.join(OUT_DIR, "fig2_data.json")
-    if os.path.isfile(fig2_path):
-        fig5["panel_a_backbone"] = load_summary(fig2_path)["panel_b_backbone_unseen"]
+    if not os.path.isfile(fig2_path):
+        raise FileNotFoundError("Fig. 5 requires frozen Fig. 2 data: %s" % fig2_path)
+    fig5["panel_a_backbone"] = load_summary(fig2_path)["panel_b_backbone_unseen"]
+    if not fig5["panel_a_backbone"]:
+        raise AssertionError("empty Fig. 2 backbone block")
     for host in ["fixed-base", "fixed-Combo", "fedproto_gbn", "fedtgp_gbn"]:
         fig5["panel_b_host"][host] = pair_payload(host)
 
@@ -228,6 +234,10 @@ def main():
             "delta_unseen_pp": (float(p) - float(d)) * 100.0,
             "transport_diag": diag,
         })
+    if len(records) != 420:
+        raise AssertionError("Fig. 7 expected 420 client-seed-mask records, got %d" % len(records))
+    if any(r["source"] == "?" for r in records):
+        raise AssertionError("unmapped client in Fig. 7 records")
     source_mask = {}
     for src in ["CWRU", "SEU", "SDUST", "HUST"]:
         source_mask[src] = {}

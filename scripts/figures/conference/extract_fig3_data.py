@@ -8,7 +8,7 @@ import json
 import os
 import re
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 P3 = os.path.join(REPO, "_tmp", "p3_all")
 OUT = os.path.join(REPO, "figures", "data", "fig3_data.json")
 MASKS = ["M", "M_dev", "M3"]
@@ -31,6 +31,15 @@ READOUT_VARIANTS = {
 }
 
 
+def assert_complete(rows, name):
+    if set(rows) != set(SEEDS):
+        raise AssertionError("%s seeds mismatch: missing=%s extra=%s" % (
+            name, sorted(set(SEEDS) - set(rows)), sorted(set(rows) - set(SEEDS))))
+    for s in SEEDS:
+        if set(rows[s]) != set(MASKS):
+            raise AssertionError("%s mask mismatch seed=%s" % (name, s))
+
+
 def mean(xs):
     return float(sum(xs) / len(xs))
 
@@ -50,6 +59,7 @@ def load_variant(variant):
             "seen": j["source_macro_seen"],
             "unseen": j["source_macro_unseen"],
         }
+    assert_complete(rows, variant)
     per_seed = {}
     for seed in SEEDS:
         if seed not in rows:
